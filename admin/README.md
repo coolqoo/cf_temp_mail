@@ -1,73 +1,50 @@
-# React + TypeScript + Vite
+# Temp Mail admin
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A production mailbox workspace built with React, TypeScript, and Vite.
 
-Currently, two official plugins are available:
+## Run locally
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```sh
+npm ci
+npm run dev -- --host 0.0.0.0
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+Open the URL printed by Vite and connect with your Worker API address and API secret. To use a phone on the same Wi-Fi, open the printed Network URL.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+## Build and check
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```sh
+npm run build
+npm run lint
+npm run preview
 ```
+
+Publish `dist/` to your static host, such as Cloudflare Pages. No frontend environment variables are required; the connection is configured in the UI. The application contains only the real API client.
+
+## Mailbox behavior
+
+- Desktop: a message list and reader, without a separate navigation sidebar.
+- Phones and tablets below 900px: inbox first, followed by a full-width reader. The Inbox button and browser Back retain the recipient filter and list scroll position.
+- The recipient filter is always visible. It uses the backend’s exact-match `to_address` filter across the full inbox. Combine it with All mail / Unread. There is no page search.
+- Messages are marked read only after their content has loaded and the reader is visible. Loading the inbox does not automatically select or mark a message read.
+- The Read / Unread switch changes message status. Manually marking the open message unread keeps it unread during refreshes. Opening it again marks it read.
+- When a message becomes read in the Unread view, it leaves the list while its reader stays open. The next unread message is never automatically opened.
+- Pagination uses 20 messages per page. Filters, status changes, and deletion reconcile the totals and page bounds.
+- Auto-refresh is optional, runs every 30 seconds, and pauses while the page is hidden.
+- HTML and plain text views, verification-code copying, sender/recipient copying, and message ID copying are available in the reader.
+
+## Appearance and accessibility
+
+The interface uses cool slate surfaces and blue accents. The Night switch is available before and after connecting. It follows the device preference until changed, then saves the choice in this browser and restores it before the page renders. Light and dark themes include controls, empty/error states, dialogs, and email content. In night mode, the HTML reader adapts text and background colors for readability.
+
+Controls include visible keyboard focus, keyboard-operable format tabs, reduced-motion support, and modal focus containment.
+
+## Connection and email content
+
+The API secret is stored in this browser’s local storage, matching the existing single-user authentication model. Disconnect removes the saved connection and retains the theme preference. Requests have timeouts; stale list and detail requests are cancelled. Status updates are reconciled with in-flight reads, and failures leave the actual message status visible so the switch can be retried.
+
+Email HTML is sandboxed. Scripts, forms, same-origin access, and automatic external resources are blocked. Email layout is isolated from the admin interface. Verification links accept only HTTP(S) URLs and open separately. Clipboard operations require HTTPS or localhost; unavailable clipboard access shows an inline fallback message.
+
+## Verification
+
+The production interface is tested against a disposable local HTTP fixture API that is separate from the application and its build. Checks cover rapid selection, auto-read timing, manual unread persistence, combined recipient/unread filters, failed status updates, pagination, deletion, theme persistence, browser Back, and light/dark layouts at phone, tablet, and desktop widths. Browser emulation checks do not replace physical-device testing.

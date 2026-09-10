@@ -11,6 +11,7 @@ A full-stack catch-all temporary mailbox system built on Cloudflare's ecosystem:
 - **Secure**: All API endpoints and the dashboard are protected by a shared secret.
 - **Efficient**: Structured email storage in D1, ignoring attachments to save space.
 - **Managed**: Built-in support for listing, reading, marking status, and deleting emails.
+- **Responsive Admin**: A split-pane desktop workspace and full-screen mobile reader, with recipient filtering, automatic read status, a read/unread switch, verification-code copying, and persistent light/night themes.
 - **Smooth Admin UX**: Opening a message loads the detail pane without reloading the mailbox list, so the sidebar keeps its scroll position while browsing older emails.
 
 ## Project Structure
@@ -85,13 +86,13 @@ npm install
 ```
 
 #### Configure Environment
-The Admin UI needs to know your Backend API address. In the `admin` folder, your configuration might vary. (Note: Currently the UI defaults to the deployed worker URL or can be configured in `admin/src/store.tsx`).
+Run `npm run dev` in the `admin` directory and open the displayed local URL. Enter your Worker API address and secret on the connection screen. For phone testing on the same Wi-Fi, run `npm run dev -- --host 0.0.0.0` and open the displayed Network URL.
 
 #### Build & Deploy to Cloudflare Pages
 ```bash
-npm run deploy
+npm run build
 ```
-*Follow the wrangler prompts to create a new Pages project when running for the first time.*
+Publish the generated `admin/dist` directory to Cloudflare Pages. See [the admin guide](admin/README.md) for workspace behavior and verification details.
 
 ---
 
@@ -115,7 +116,7 @@ All requests must include one of the following headers for authentication:
 - `x-api-key: <your-secret>`
 
 ### 1. List Emails
-Retrieve a list of received emails with search and pagination support.
+Retrieve a list of received emails with recipient filtering and pagination support.
 
 **Endpoint:** `GET /api/emails`
 

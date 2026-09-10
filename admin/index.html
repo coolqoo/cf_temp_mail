@@ -3,8 +3,31 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>admin</title>
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#f4f6fa" />
+    <meta
+      name="description"
+      content="Your private workspace for temporary mail."
+    />
+    <title>Temp Mail — Your private inbox</title>
+    <script>
+      (() => {
+        let theme;
+        try {
+          theme = localStorage.getItem("tm_theme");
+        } catch {}
+        if (theme !== "light" && theme !== "dark")
+          theme = matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+        document.documentElement.dataset.theme = theme;
+        document.querySelector('meta[name="theme-color"]').content =
+          theme === "dark" ? "#0d1422" : "#f4f6fa";
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

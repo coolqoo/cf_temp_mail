@@ -1,245 +1,421 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
-import { fetchEmails, updateEmailStatus, deleteEmail, getEmailDetail } from './api';
+import {
+  useState,
+  useEffect,
+  useCallback,
+  useRef,
+  type ReactNode,
+} from "react";
+import {
+  fetchEmails,
+  updateEmailStatus,
+  deleteEmail,
+  getEmailDetail,
+} from "./api";
+import { AppContext, type AppState } from "./context";
 
-export interface Email {
-  id: string;
-  address: string;
-  toAddress: string;
-  sender: string;
-  subject: string;
-  receivedAt: string;
-  isRead: boolean;
-  textBody?: string | null;
-  htmlBody?: string | null;
-}
-
-interface AppState {
-  apiBaseUrl: string;
-  apiSecret: string;
-  isAuthenticated: boolean;
-  
-  emails: Email[];
-  totalEmails: number;
-  currentPage: number;
-  pageSize: number;
-  
-  selectedEmailId: string | null;
-  selectedEmailDetail: Email | null;
-  
-  filterToAddress: string;
-  filterUnreadOnly: boolean;
-  
-  isLoadingList: boolean;
-  isLoadingDetail: boolean;
-  error: string | null;
-}
-
-interface AppContextType extends AppState {
-  login: (url: string, secret: string) => void;
-  logout: () => void;
-  setPage: (page: number) => void;
-  setFilters: (toAddress: string, unreadOnly: boolean) => void;
-  selectEmail: (id: string) => void;
-  refreshList: () => void;
-  markAsRead: (id: string, isRead: boolean) => Promise<void>;
-  removeEmail: (id: string) => Promise<void>;
-  clearError: () => void;
-}
-
-const AppContext = createContext<AppContextType | undefined>(undefined);
-
-const getErrorMessage = (err: unknown, fallback: string) => {
-  return err instanceof Error ? err.message : fallback;
+const initialState: AppState = {
+  apiBaseUrl: "",
+  apiSecret: "",
+  isAuthenticated: false,
+  emails: [],
+  totalEmails: 0,
+  currentPage: 1,
+  pageSize: 20,
+  selectedEmailId: null,
+  selectedEmailDetail: null,
+  filterToAddress: "",
+  filterUnreadOnly: false,
+  isLoadingList: false,
+  isLoadingDetail: false,
+  isMutating: false,
+  updatingReadIds: [],
+  error: null,
+  detailError: null,
+  lastUpdated: null,
 };
+const message = (error: unknown) =>
+  error instanceof Error
+    ? error.message
+    : "Something went wrong. Please try again.";
 
-export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+export function AppProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AppState>(() => {
-    const savedUrl = localStorage.getItem('tm_api_url') || '';
-    const savedSecret = localStorage.getItem('tm_api_secret') || '';
-    return {
-      apiBaseUrl: savedUrl,
-      apiSecret: savedSecret,
-      isAuthenticated: !!(savedUrl && savedSecret),
-      emails: [],
-      totalEmails: 0,
-      currentPage: 1,
-      pageSize: 50,
-      selectedEmailId: null,
-      selectedEmailDetail: null,
-      filterToAddress: '',
-      filterUnreadOnly: false,
-      isLoadingList: false,
-      isLoadingDetail: false,
-      error: null,
-    };
+    try {
+      const apiBaseUrl = localStorage.getItem("tm_api_url") || "";
+      const apiSecret = localStorage.getItem("tm_api_secret") || "";
+      return {
+        ...initialState,
+        apiBaseUrl,
+        apiSecret,
+        isAuthenticated: !!(apiBaseUrl && apiSecret),
+      };
+    } catch {
+      return initialState;
+    }
   });
-
-  const selectedEmailIdRef = useRef<string | null>(state.selectedEmailId);
-
-  useEffect(() => {
-    selectedEmailIdRef.current = state.selectedEmailId;
-  }, [state.selectedEmailId]);
-
-  const updateState = useCallback((updates: Partial<AppState>) => {
-    setState(prev => ({ ...prev, ...updates }));
-  }, []);
-
-  const clearError = useCallback(() => updateState({ error: null }), [updateState]);
-
-  const login = useCallback((url: string, secret: string) => {
-    const cleanUrl = url.replace(/\/+$/, '');
-    localStorage.setItem('tm_api_url', cleanUrl);
-    localStorage.setItem('tm_api_secret', secret);
-    updateState({ apiBaseUrl: cleanUrl, apiSecret: secret, isAuthenticated: true, error: null });
-  }, [updateState]);
+  const [listVersion, setListVersion] = useState(0);
+  const [detailVersion, setDetailVersion] = useState(0);
+  const session = useRef(0);
+  const openedEmail = useRef<string | null>(null);
+  const readLocks = useRef(new Set<string>());
+  const deleteLock = useRef(false);
+  // Reconcile responses that began before a successful status change.
+  const statusRevision = useRef(0);
+  const changedStatuses = useRef(
+    new Map<string, { revision: number; isRead: boolean }>(),
+  );
+  const {
+    apiBaseUrl,
+    apiSecret,
+    isAuthenticated,
+    currentPage,
+    pageSize,
+    filterToAddress,
+    filterUnreadOnly,
+    selectedEmailId,
+  } = state;
+  const update = useCallback(
+    (data: Partial<AppState>) => setState((prev) => ({ ...prev, ...data })),
+    [],
+  );
+  const clearError = useCallback(() => update({ error: null }), [update]);
 
   const logout = useCallback(() => {
-    localStorage.removeItem('tm_api_url');
-    localStorage.removeItem('tm_api_secret');
-    updateState({ apiBaseUrl: '', apiSecret: '', isAuthenticated: false, emails: [], selectedEmailDetail: null, selectedEmailId: null });
-  }, [updateState]);
-
-  const selectEmail = useCallback(async (id: string) => {
-    selectedEmailIdRef.current = id;
-    updateState({ selectedEmailId: id, isLoadingDetail: true, error: null });
+    session.current++;
+    openedEmail.current = null;
+    changedStatuses.current.clear();
     try {
-      const detail = await getEmailDetail(state.apiBaseUrl, state.apiSecret, id);
-      
-      if (!detail.isRead) {
-        try {
-          await updateEmailStatus(state.apiBaseUrl, state.apiSecret, id, true);
-          detail.isRead = true;
-          // Optimistically update list state 
-          setState(prev => ({
-            ...prev,
-            emails: prev.emails.map(e => e.id === id ? { ...e, isRead: true } : e),
-            selectedEmailDetail: detail,
-            isLoadingDetail: false
-          }));
-          return;
-        } catch (err) {
-          console.error("Failed to auto-mark as read", err);
-        }
-      }
-
-      updateState({ selectedEmailDetail: detail, isLoadingDetail: false });
-    } catch (err: unknown) {
-      updateState({
-        error: getErrorMessage(err, 'Failed to load email details'),
-        isLoadingDetail: false,
-        selectedEmailDetail: null
-      });
+      localStorage.removeItem("tm_api_url");
+      localStorage.removeItem("tm_api_secret");
+    } catch {
+      /* The session still ends when storage is unavailable. */
     }
-  }, [state.apiBaseUrl, state.apiSecret, updateState]);
-
-  const loadEmails = useCallback(async (page: number, toAddress: string, unreadOnly: boolean) => {
-    if (!state.apiBaseUrl || !state.apiSecret) return;
-    
-    updateState({ isLoadingList: true, error: null });
+    setState(initialState);
+  }, []);
+  const login = useCallback((url: string, secret: string) => {
+    session.current++;
+    openedEmail.current = null;
+    changedStatuses.current.clear();
+    const cleanUrl = url.replace(/\/+$/, "");
     try {
-      const data = await fetchEmails(state.apiBaseUrl, state.apiSecret, page, state.pageSize, toAddress, unreadOnly);
-      updateState({
-        emails: data.items,
-        totalEmails: data.total,
-        currentPage: page,
-        isLoadingList: false
-      });
-      
-      // Auto-select first if none selected and items exist
-      if (data.items.length > 0 && !selectedEmailIdRef.current) {
-        selectEmail(data.items[0].id);
-      } else if (data.items.length === 0) {
-        updateState({ selectedEmailId: null, selectedEmailDetail: null });
-      }
-    } catch (err: unknown) {
-      const message = getErrorMessage(err, 'Failed to fetch emails');
-      if (message === 'Unauthorized') {
+      localStorage.setItem("tm_api_url", cleanUrl);
+      localStorage.setItem("tm_api_secret", secret);
+    } catch {
+      /* The connection remains usable for this session. */
+    }
+    setState({
+      ...initialState,
+      apiBaseUrl: cleanUrl,
+      apiSecret: secret,
+      isAuthenticated: true,
+      isLoadingList: true,
+    });
+  }, []);
+  const handleFailure = useCallback(
+    (error: unknown) => {
+      if (message(error) === "Unauthorized") {
         logout();
-      } else {
-        updateState({ error: message, isLoadingList: false });
-      }
-    }
-  }, [logout, selectEmail, state.apiBaseUrl, state.apiSecret, state.pageSize, updateState]);
+        update({
+          error:
+            "Your connection has expired or the API secret is incorrect. Please reconnect.",
+        });
+      } else update({ error: message(error) });
+    },
+    [logout, update],
+  );
 
   useEffect(() => {
-    if (state.isAuthenticated) {
-      loadEmails(state.currentPage, state.filterToAddress, state.filterUnreadOnly);
-    }
-  }, [state.isAuthenticated, state.currentPage, state.filterToAddress, state.filterUnreadOnly, loadEmails]);
-
-  const setPage = (page: number) => {
-    updateState({ currentPage: page });
-  };
-
-  const setFilters = (toAddress: string, unreadOnly: boolean) => {
-    updateState({ filterToAddress: toAddress, filterUnreadOnly: unreadOnly, currentPage: 1, selectedEmailId: null, selectedEmailDetail: null });
-  };
-
-  const refreshList = () => {
-    loadEmails(state.currentPage, state.filterToAddress, state.filterUnreadOnly);
-    if (state.selectedEmailId) {
-      selectEmail(state.selectedEmailId); // Refresh detail too
-    }
-  };
-
-  const markAsRead = async (id: string, isRead: boolean) => {
-    try {
-      await updateEmailStatus(state.apiBaseUrl, state.apiSecret, id, isRead);
-      // Optimistic update
-      updateState({
-        emails: state.emails.map(e => e.id === id ? { ...e, isRead } : e),
-        selectedEmailDetail: state.selectedEmailDetail?.id === id ? { ...state.selectedEmailDetail, isRead } : state.selectedEmailDetail
+    if (!isAuthenticated) return;
+    const controller = new AbortController();
+    const revision = statusRevision.current;
+    fetchEmails(
+      apiBaseUrl,
+      apiSecret,
+      currentPage,
+      pageSize,
+      filterToAddress,
+      filterUnreadOnly,
+      controller.signal,
+    )
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        const reconciled = data.items.map((email) => {
+          const change = changedStatuses.current.get(email.id);
+          return change && change.revision > revision
+            ? { ...email, isRead: change.isRead }
+            : email;
+        });
+        const emails = filterUnreadOnly
+          ? reconciled.filter((email) => !email.isRead)
+          : reconciled;
+        const total = Math.max(
+          0,
+          data.total - (reconciled.length - emails.length),
+        );
+        const validPage = Math.max(1, Math.ceil(total / pageSize));
+        setState((prev) => {
+          if (currentPage > validPage)
+            return { ...prev, currentPage: validPage, isLoadingList: true };
+          const current = reconciled.find(
+            (email) => email.id === prev.selectedEmailId,
+          );
+          return {
+            ...prev,
+            emails,
+            totalEmails: total,
+            isLoadingList: false,
+            lastUpdated: new Date(),
+            selectedEmailDetail:
+              current && prev.selectedEmailDetail
+                ? { ...prev.selectedEmailDetail, isRead: current.isRead }
+                : prev.selectedEmailDetail,
+          };
+        });
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        update({ isLoadingList: false });
+        handleFailure(error);
       });
-    } catch (err: unknown) {
-      updateState({ error: getErrorMessage(err, 'Failed to update email status') });
-    }
-  };
+    return () => controller.abort();
+  }, [
+    apiBaseUrl,
+    apiSecret,
+    currentPage,
+    pageSize,
+    filterToAddress,
+    filterUnreadOnly,
+    isAuthenticated,
+    listVersion,
+    update,
+    handleFailure,
+  ]);
 
-  const removeEmail = async (id: string) => {
-    try {
-      await deleteEmail(state.apiBaseUrl, state.apiSecret, id);
-      // Remove from list
-      const newEmails = state.emails.filter(e => e.id !== id);
-      const newTotal = Math.max(0, state.totalEmails - 1);
-      
-      let nextSelectedId = null;
-      if (newEmails.length > 0) {
-        // Find next email to select (try next in list, or previous)
-        const idx = state.emails.findIndex(e => e.id === id);
-        if (idx >= 0) {
-          nextSelectedId = newEmails[idx] ? newEmails[idx].id : newEmails[newEmails.length - 1].id;
-        }
-      }
-      
-      updateState({ 
-        emails: newEmails,
-        totalEmails: newTotal,
-        selectedEmailId: nextSelectedId,
-        selectedEmailDetail: null // will be re-fetched if nextSelectedId exists
+  useEffect(() => {
+    if (!selectedEmailId || !isAuthenticated) return;
+    const controller = new AbortController();
+    const revision = statusRevision.current;
+    getEmailDetail(apiBaseUrl, apiSecret, selectedEmailId, controller.signal)
+      .then((detail) => {
+        if (controller.signal.aborted) return;
+        const change = changedStatuses.current.get(detail.id);
+        update({
+          selectedEmailDetail:
+            change && change.revision > revision
+              ? { ...detail, isRead: change.isRead }
+              : detail,
+          isLoadingDetail: false,
+          detailError: null,
+        });
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        if (message(error) === "Unauthorized") handleFailure(error);
+        else
+          update({
+            selectedEmailDetail: null,
+            isLoadingDetail: false,
+            detailError: message(error),
+          });
       });
-      
-      if (nextSelectedId) {
-        selectEmail(nextSelectedId);
+    return () => controller.abort();
+  }, [
+    selectedEmailId,
+    apiBaseUrl,
+    apiSecret,
+    isAuthenticated,
+    detailVersion,
+    update,
+    handleFailure,
+  ]);
+
+  const selectEmail = useCallback(
+    (id: string | null) => {
+      openedEmail.current = null;
+      update({
+        selectedEmailId: id,
+        selectedEmailDetail: null,
+        isLoadingDetail: !!id,
+        detailError: null,
+      });
+      setDetailVersion((version) => version + 1);
+    },
+    [update],
+  );
+  const refreshList = useCallback(() => {
+    update({ isLoadingList: true, error: null });
+    setListVersion((version) => version + 1);
+    setDetailVersion((version) => version + 1);
+  }, [update]);
+  const refreshDetail = useCallback(() => {
+    update({ isLoadingDetail: true, detailError: null });
+    setDetailVersion((version) => version + 1);
+  }, [update]);
+  const setPage = useCallback(
+    (page: number) => {
+      if (page === currentPage) return;
+      openedEmail.current = null;
+      setState((prev) =>
+        page === prev.currentPage
+          ? prev
+          : {
+              ...prev,
+              currentPage: page,
+              isLoadingList: true,
+              selectedEmailId: null,
+              selectedEmailDetail: null,
+            },
+      );
+    },
+    [currentPage],
+  );
+  const setFilters = useCallback(
+    (address: string, unread: boolean) => {
+      if (address === filterToAddress && unread === filterUnreadOnly) return;
+      openedEmail.current = null;
+      setState((prev) =>
+        address === prev.filterToAddress && unread === prev.filterUnreadOnly
+          ? prev
+          : {
+              ...prev,
+              filterToAddress: address,
+              filterUnreadOnly: unread,
+              currentPage: 1,
+              selectedEmailId: null,
+              selectedEmailDetail: null,
+              isLoadingList: true,
+            },
+      );
+    },
+    [filterToAddress, filterUnreadOnly],
+  );
+
+  const markAsRead = useCallback(
+    async (id: string, isRead: boolean): Promise<boolean> => {
+      const activeSession = session.current;
+      const lockKey = `${activeSession}:${id}`;
+      if (readLocks.current.has(lockKey)) return false;
+      readLocks.current.add(lockKey);
+      setState((prev) => ({
+        ...prev,
+        updatingReadIds: [...prev.updatingReadIds, id],
+      }));
+      try {
+        await updateEmailStatus(apiBaseUrl, apiSecret, id, isRead);
+        if (session.current !== activeSession) return false;
+        changedStatuses.current.set(id, {
+          revision: ++statusRevision.current,
+          isRead,
+        });
+        setState((prev) => {
+          const removing =
+            prev.filterUnreadOnly &&
+            isRead &&
+            prev.emails.some((email) => email.id === id);
+          const emails = removing
+            ? prev.emails.filter((email) => email.id !== id)
+            : prev.emails.map((email) =>
+                email.id === id ? { ...email, isRead } : email,
+              );
+          return {
+            ...prev,
+            emails,
+            totalEmails: removing
+              ? Math.max(0, prev.totalEmails - 1)
+              : prev.totalEmails,
+            selectedEmailDetail:
+              prev.selectedEmailDetail?.id === id
+                ? { ...prev.selectedEmailDetail, isRead }
+                : prev.selectedEmailDetail,
+          };
+        });
+        // Keep the reader open even when its message leaves the unread results.
+        setListVersion((version) => version + 1);
+        return true;
+      } catch (error) {
+        if (session.current === activeSession) handleFailure(error);
+        return false;
+      } finally {
+        readLocks.current.delete(lockKey);
+        if (session.current === activeSession)
+          setState((prev) => ({
+            ...prev,
+            updatingReadIds: prev.updatingReadIds.filter(
+              (value) => value !== id,
+            ),
+          }));
       }
-    } catch (err: unknown) {
-      updateState({ error: getErrorMessage(err, 'Failed to delete email') });
-    }
-  };
+    },
+    [apiBaseUrl, apiSecret, handleFailure],
+  );
+
+  const markOpenedEmailRead = useCallback(
+    (id: string, isRead: boolean) => {
+      // Exactly once per opening: a manual switch back to unread stays unread.
+      if (openedEmail.current === id) return;
+      openedEmail.current = id;
+      if (!isRead) void markAsRead(id, true);
+    },
+    [markAsRead],
+  );
+
+  const removeEmail = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (
+        deleteLock.current ||
+        readLocks.current.has(`${session.current}:${id}`)
+      )
+        return false;
+      deleteLock.current = true;
+      const activeSession = session.current;
+      update({ isMutating: true, error: null });
+      try {
+        await deleteEmail(apiBaseUrl, apiSecret, id);
+        if (session.current !== activeSession) return false;
+        setState((prev) => ({
+          ...prev,
+          emails: prev.emails.filter((email) => email.id !== id),
+          isLoadingList: true,
+          totalEmails: prev.emails.some((email) => email.id === id)
+            ? Math.max(0, prev.totalEmails - 1)
+            : prev.totalEmails,
+          selectedEmailId:
+            prev.selectedEmailId === id ? null : prev.selectedEmailId,
+          selectedEmailDetail:
+            prev.selectedEmailId === id ? null : prev.selectedEmailDetail,
+        }));
+        openedEmail.current = null;
+        setListVersion((version) => version + 1);
+        return true;
+      } catch (error) {
+        if (session.current === activeSession) handleFailure(error);
+        return false;
+      } finally {
+        deleteLock.current = false;
+        if (session.current === activeSession) update({ isMutating: false });
+      }
+    },
+    [apiBaseUrl, apiSecret, update, handleFailure],
+  );
 
   return (
-    <AppContext.Provider value={{
-      ...state,
-      login, logout, setPage, setFilters, selectEmail, refreshList, markAsRead, removeEmail, clearError
-    }}>
+    <AppContext.Provider
+      value={{
+        ...state,
+        login,
+        logout,
+        setPage,
+        setFilters,
+        selectEmail,
+        refreshList,
+        refreshDetail,
+        markAsRead,
+        markOpenedEmailRead,
+        removeEmail,
+        clearError,
+      }}
+    >
       {children}
     </AppContext.Provider>
   );
-};
-
-export const useAppContext = () => {
-  const context = useContext(AppContext);
-  if (context === undefined) {
-    throw new Error('useAppContext must be used within an AppProvider');
-  }
-  return context;
-};
+}

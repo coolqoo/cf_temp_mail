@@ -1,64 +1,83 @@
-const buildHeaders = (secret: string) => ({
-  'Authorization': `Bearer ${secret}`,
-  'Content-Type': 'application/json'
-});
+import type { Email, EmailPage } from "./types";
 
-export const fetchEmails = async (
+async function request(
+  baseUrl: string,
+  secret: string,
+  path: string,
+  options: RequestInit = {},
+) {
+  const res = await fetch(`${baseUrl}${path}`, {
+    ...options,
+    signal: options.signal
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(20000)])
+      : AbortSignal.timeout(20000),
+    headers: {
+      Authorization: `Bearer ${secret}`,
+      "Content-Type": "application/json",
+    },
+  });
+  if (!res.ok) {
+    if (res.status === 401) throw new Error("Unauthorized");
+    if (res.status === 404)
+      throw new Error(
+        "This message is no longer available. Refresh your inbox to update the list.",
+      );
+    throw new Error(
+      `The server couldn’t complete this request (${res.status}). Please try again.`,
+    );
+  }
+  return res;
+}
+
+export async function fetchEmails(
   baseUrl: string,
   secret: string,
   page: number,
   pageSize: number,
   toAddress?: string,
-  unreadOnly?: boolean
-) => {
-  const url = new URL(`${baseUrl}/api/emails`);
-  url.searchParams.set('page', String(page));
-  url.searchParams.set('pageSize', String(pageSize));
-  if (toAddress) url.searchParams.set('to_address', toAddress);
-  if (unreadOnly) url.searchParams.set('unread', '1');
-
-  const res = await fetch(url.toString(), {
-    headers: buildHeaders(secret)
+  unreadOnly?: boolean,
+  signal?: AbortSignal,
+): Promise<EmailPage> {
+  const params = new URLSearchParams({
+    page: String(page),
+    pageSize: String(pageSize),
   });
-  
-  if (!res.ok) {
-    if (res.status === 401) throw new Error('Unauthorized');
-    throw new Error(`Failed to fetch: ${res.statusText}`);
-  }
-  return res.json();
-};
+  if (toAddress) params.set("to_address", toAddress);
+  if (unreadOnly) params.set("unread", "1");
+  return (
+    await request(baseUrl, secret, `/api/emails?${params}`, { signal })
+  ).json();
+}
 
-export const getEmailDetail = async (baseUrl: string, secret: string, id: string) => {
-  const res = await fetch(`${baseUrl}/api/emails/${id}`, {
-    headers: buildHeaders(secret)
-  });
-  if (!res.ok) {
-    if (res.status === 401) throw new Error('Unauthorized');
-    throw new Error('Failed to load detail');
-  }
-  return res.json();
-};
+export async function getEmailDetail(
+  baseUrl: string,
+  secret: string,
+  id: string,
+  signal?: AbortSignal,
+): Promise<Email> {
+  return (
+    await request(baseUrl, secret, `/api/emails/${encodeURIComponent(id)}`, {
+      signal,
+    })
+  ).json();
+}
 
-export const updateEmailStatus = async (baseUrl: string, secret: string, id: string, isRead: boolean) => {
-  const res = await fetch(`${baseUrl}/api/emails/${id}/status`, {
-    method: 'PATCH',
-    headers: buildHeaders(secret),
-    body: JSON.stringify({ isRead })
-  });
-  if (!res.ok) {
-    if (res.status === 401) throw new Error('Unauthorized');
-    throw new Error('Failed to update status');
-  }
-  return res.json();
-};
+export async function updateEmailStatus(
+  baseUrl: string,
+  secret: string,
+  id: string,
+  isRead: boolean,
+) {
+  await request(
+    baseUrl,
+    secret,
+    `/api/emails/${encodeURIComponent(id)}/status`,
+    { method: "PATCH", body: JSON.stringify({ isRead }) },
+  );
+}
 
-export const deleteEmail = async (baseUrl: string, secret: string, id: string) => {
-  const res = await fetch(`${baseUrl}/api/emails/${id}`, {
-    method: 'DELETE',
-    headers: buildHeaders(secret)
+export async function deleteEmail(baseUrl: string, secret: string, id: string) {
+  await request(baseUrl, secret, `/api/emails/${encodeURIComponent(id)}`, {
+    method: "DELETE",
   });
-  if (!res.ok) {
-    if (res.status === 401) throw new Error('Unauthorized');
-    throw new Error('Failed to delete email');
-  }
-};
+}

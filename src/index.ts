@@ -191,7 +191,7 @@ async function handleListEmails(request: Request, env: Env, url: URL): Promise<R
 
 async function handleGetEmail(request: Request, env: Env, id: string): Promise<Response> {
   const record = await env.DB.prepare(
-    `SELECT id, address, to_address, sender, subject, text_body, html_body, received_at, is_read
+    `SELECT id, address, to_address, sender, subject, text_body, html_body, received_at, is_read, verification_code, verification_link
      FROM emails
      WHERE id = ?1`
   )

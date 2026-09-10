@@ -1,70 +1,191 @@
-import React, { useEffect } from 'react';
-import { useAppContext } from '../store';
-import Sidebar from './Sidebar';
-import DetailPane from './DetailPane';
-import './InboxShell.css';
+import { useEffect, useRef, useState } from "react";
+import { useAppContext } from "../context";
+import InboxList from "./InboxList";
+import DetailPane from "./DetailPane";
+import Modal from "./Modal";
+import Icon, { Brand } from "./Icon";
+import ThemeToggle from "./ThemeToggle";
+import { endpointHost } from "../utils";
+import "./InboxShell.css";
 
-const InboxShell: React.FC = () => {
-  const { logout, error, clearError, apiBaseUrl } = useAppContext();
-
-  // Handle global key presses (e.g. Esc to clear error)
+export default function InboxShell() {
+  const {
+    logout,
+    error,
+    clearError,
+    apiBaseUrl,
+    selectedEmailId,
+    selectEmail,
+    refreshList,
+    isLoadingList,
+    lastUpdated,
+  } = useAppContext();
+  const [settings, setSettings] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  const previousSelection = useRef(selectedEmailId);
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') clearError();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [clearError]);
-
+    if (previousSelection.current && !selectedEmailId) {
+      if (history.state?.tempMailMessage) history.back();
+      listRef.current
+        ?.querySelector<HTMLButtonElement>(".email-row")
+        ?.focus({ preventScroll: true });
+    }
+    previousSelection.current = selectedEmailId;
+  }, [selectedEmailId]);
+  useEffect(() => {
+    const onBack = () => selectEmail(null);
+    window.addEventListener("popstate", onBack);
+    return () => window.removeEventListener("popstate", onBack);
+  }, [selectEmail]);
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") refreshList();
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [autoRefresh, refreshList]);
+  const openEmail = (id: string) => {
+    if (
+      window.matchMedia("(max-width: 899px)").matches &&
+      !history.state?.tempMailMessage
+    )
+      history.pushState({ ...history.state, tempMailMessage: true }, "");
+    selectEmail(id);
+  };
+  const back = () => {
+    if (history.state?.tempMailMessage) history.back();
+    else selectEmail(null);
+  };
+  const disconnect = () => {
+    if (history.state?.tempMailMessage)
+      history.replaceState({ ...history.state, tempMailMessage: false }, "");
+    logout();
+  };
   return (
-    <div className="inbox-shell">
-      {/* Top Navigation Bar */}
-      <header className="top-bar glass">
-        <div className="top-bar-left">
-          <div className="brand" title={apiBaseUrl}>
-            <div className="brand-dot"></div>
-            Temp Mail
-          </div>
+    <div className={`inbox-shell ${selectedEmailId ? "has-selection" : ""}`}>
+      <a className="skip-link" href="#mailbox">
+        Skip to inbox
+      </a>
+      <header className="workspace-header">
+        <div className="header-brand">
+          <Brand />
+          <span className="header-divider" />
+          <span className="header-caption">MAIL ADMIN</span>
         </div>
-        
-        <div className="top-bar-right">
-          <button className="logout-btn" onClick={logout} title="Disconnect">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
-              <polyline points="16 17 21 12 16 7"></polyline>
-              <line x1="21" y1="12" x2="9" y2="12"></line>
-            </svg>
+        <div className="header-right">
+          <span className="endpoint-badge" title={apiBaseUrl}>
+            <span className="status-dot" />
+            {endpointHost(apiBaseUrl)}
+          </span>
+          <ThemeToggle />
+          <button
+            className="icon-button settings-button"
+            onClick={() => setSettings(true)}
+            aria-label="Connection settings"
+            title="Connection settings"
+          >
+            <Icon name="settings" size={19} />
           </button>
         </div>
       </header>
-
-      {/* Global Error Toast */}
-      {error && (
-        <div className="global-toast error-toast">
-          <div className="toast-content">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="12" r="10"></circle>
-              <line x1="12" y1="8" x2="12" y2="12"></line>
-              <line x1="12" y1="16" x2="12.01" y2="16"></line>
-            </svg>
-            <span>{error}</span>
+      <main className="inbox-main" id="mailbox">
+        <div className="page-heading">
+          <div>
+            <h1>Inbox</h1>
+            <p>All incoming mail, in one place.</p>
           </div>
-          <button onClick={clearError} className="toast-close">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <line x1="18" y1="6" x2="6" y2="18"></line>
-              <line x1="6" y1="6" x2="18" y2="18"></line>
-            </svg>
-          </button>
+          <div className="inbox-toolbar">
+            <button
+              className="auto-refresh"
+              role="switch"
+              aria-label="Auto-refresh"
+              aria-checked={autoRefresh}
+              onClick={() => setAutoRefresh(!autoRefresh)}
+              title="Refresh the inbox every 30 seconds"
+            >
+              <span className="switch-track" aria-hidden="true">
+                <span />
+              </span>
+              Auto-refresh
+            </button>
+            <button
+              className="button refresh-button"
+              onClick={refreshList}
+              disabled={isLoadingList}
+            >
+              <Icon
+                name="refresh"
+                size={16}
+                className={isLoadingList ? "spin" : ""}
+              />
+              <span>{isLoadingList ? "Refreshing" : "Refresh"}</span>
+            </button>
+          </div>
         </div>
-      )}
-
-      {/* Split Layout */}
-      <main className="split-view">
-        <Sidebar />
-        <DetailPane />
+        {error && (
+          <div className="inline-error workspace-error" role="alert">
+            <Icon name="info" size={18} />
+            <span>{error}</span>
+            <button className="text-button" onClick={refreshList}>
+              Refresh
+            </button>
+            <button
+              className="icon-button"
+              onClick={clearError}
+              aria-label="Dismiss error"
+            >
+              <Icon name="close" size={17} />
+            </button>
+          </div>
+        )}
+        <div className="mail-workbench">
+          <InboxList listRef={listRef} onOpen={openEmail} />
+          <DetailPane onBack={back} />
+        </div>
+        <footer className="workspace-footer">
+          <span>
+            <span className="status-dot" />
+            {lastUpdated
+              ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+              : "Connecting to your inbox…"}
+          </span>
+          <span>
+            <Icon name="shield" size={13} /> Private connection
+          </span>
+        </footer>
       </main>
+      {settings && (
+        <Modal title="Connection settings" onClose={() => setSettings(false)}>
+          <div className="settings-icon">
+            <Icon name="globe" size={25} />
+          </div>
+          <p className="modal-description">
+            Your inbox connects directly to your Temp Mail server.
+          </p>
+          <div className="connection-detail">
+            <span>API ENDPOINT</span>
+            <strong>{endpointHost(apiBaseUrl)}</strong>
+            <code>{apiBaseUrl}</code>
+          </div>
+          <div className="settings-note">
+            <Icon name="shield" size={17} />
+            <p>
+              Your API secret stays in this browser. Disconnect to remove the
+              saved connection.
+            </p>
+          </div>
+          <div className="modal-actions">
+            <button className="button" onClick={() => setSettings(false)}>
+              Close
+            </button>
+            <button className="button primary" onClick={disconnect}>
+              <Icon name="logout" size={16} />
+              Disconnect
+            </button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
-};
-
-export default InboxShell;
+}
