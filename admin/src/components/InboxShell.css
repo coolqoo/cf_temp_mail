@@ -6,8 +6,8 @@
   overflow: hidden;
 }
 .workspace-header {
-  min-height: 74px;
-  padding: 0 36px;
+  min-height: 64px;
+  padding: 0 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -57,9 +57,7 @@
   flex: 1;
   min-height: 0;
   width: 100%;
-  max-width: 1700px;
-  margin: 0 auto;
-  padding: 28px 36px 0;
+
   display: flex;
   flex-direction: column;
 }
@@ -68,11 +66,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  padding-bottom: 25px;
+  padding: 14px 24px;
   flex-shrink: 0;
 }
 .page-heading h1 {
-  font-size: 34px;
+  font-size: 28px;
   line-height: 1.2;
   letter-spacing: -1.2px;
   font-weight: 580;
@@ -101,19 +99,20 @@
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(320px, 33%) minmax(0, 1fr);
-  border: 1px solid var(--line);
-  border-radius: 13px;
+  grid-template-columns: clamp(320px, 32%, 440px) minmax(0, 1fr);
+  border-top: 1px solid var(--line);
   overflow: hidden;
   background: var(--surface);
-  box-shadow: var(--shadow);
 }
 .workspace-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: 40px;
+  min-height: 28px;
+  padding: 0 24px;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
   font-size: 10px;
   color: var(--muted);
   flex-shrink: 0;
@@ -180,49 +179,29 @@
   font-size: 11px;
   line-height: 1.8;
 }
-@media (min-width: 1600px) {
-  .mail-workbench {
-    grid-template-columns: 440px minmax(0, 1fr);
-  }
-  .inbox-main {
-    padding-top: 35px;
-  }
-  .page-heading {
-    padding-bottom: 30px;
-  }
-}
-@media (min-width: 900px) and (max-width: 1099px) {
-  .workspace-header {
-    padding: 0 24px;
-  }
-  .inbox-main {
-    padding: 24px 24px 0;
-  }
-  .mail-workbench {
-    grid-template-columns: 320px minmax(0, 1fr);
-  }
-  .endpoint-badge {
-    max-width: 220px;
-  }
-}
 @media (max-width: 899px) {
   .inbox-shell {
     min-height: 0;
   }
   .workspace-header {
-    min-height: 68px;
-    padding: 0 24px;
+    min-height: 56px;
+    flex-shrink: 0;
+    padding: 0 12px;
+    gap: 10px;
+  }
+  .header-right {
+    gap: 7px;
   }
   .header-caption,
   .header-divider,
-  .endpoint-badge {
+  .endpoint-badge,
+  .page-heading,
+  .workspace-footer {
     display: none;
-  }
-  .inbox-main {
-    padding: 25px 24px 0;
   }
   .mail-workbench {
     display: flex;
+    border-top: 0;
   }
   .mail-list-panel {
     width: 100%;
@@ -236,119 +215,16 @@
   .has-selection .mail-list-panel {
     display: none;
   }
-  .has-selection .page-heading,
-  .has-selection .workspace-footer {
-    display: none;
-  }
-  .has-selection .inbox-main {
-    padding-top: 18px;
-    padding-bottom: 18px;
-  }
-  .auto-refresh {
-    min-height: 44px;
-  }
   .settings-button {
     width: 44px;
     height: 44px;
   }
-}
-@media (max-width: 540px) {
-  .workspace-header {
-    min-height: 65px;
-    padding: 0 17px;
-    gap: 10px;
-  }
-  .header-right {
-    gap: 7px;
-  }
-  .inbox-main {
-    padding: 21px 16px 0;
-  }
-  .page-heading {
-    padding-bottom: 21px;
-    gap: 12px;
-    align-items: center;
-  }
-  .page-heading h1 {
-    font-size: 30px;
-  }
-  .page-heading p {
-    font-size: 11px;
-    max-width: 165px;
-    line-height: 1.7;
-  }
-  .inbox-toolbar {
-    gap: 0;
-    flex-direction: column-reverse;
-    align-items: flex-end;
-  }
-  .auto-refresh {
-    font-size: 10px;
-    min-height: 34px;
-    gap: 6px;
-  }
-  .auto-refresh .switch-track {
-    width: 26px;
-    height: 16px;
-    padding: 3px;
-  }
-  .auto-refresh .switch-track > span {
-    height: 10px;
-    width: 10px;
-  }
-  .auto-refresh[aria-checked="true"] > .switch-track > span {
-    transform: translateX(10px);
-  }
-  .refresh-button {
-    min-height: 42px;
-    padding: 8px 11px;
-    font-size: 11px;
-  }
-  .mail-workbench {
-    border-radius: 11px;
-  }
-  .workspace-footer {
-    min-height: 35px;
-    font-size: 9px;
-  }
-  .workspace-footer > span:last-child {
-    display: none;
-  }
-  .has-selection .inbox-main {
-    padding: 0;
-  }
-  .has-selection .mail-workbench {
-    border: 0;
-    border-radius: 0;
-  }
-  .has-selection .workspace-error {
-    margin: 10px;
-    font-size: 11px;
+  .workspace-error {
+    margin: 8px;
   }
 }
 @media (max-width: 359px) {
-  .workspace-header {
-    padding: 0 12px;
-  }
   .theme-toggle > span:not(.switch-track) {
     display: none;
-  }
-  .inbox-main {
-    padding-left: 12px;
-    padding-right: 12px;
-  }
-}
-@media (max-height: 700px) and (min-width: 900px) {
-  .workspace-header {
-    min-height: 62px;
-  }
-  .inbox-main {
-    padding-top: 20px;
-  }
-  .page-heading {
-    padding-bottom: 18px;
-  }
-  .page-heading h1 {
-    font-size: 30px;
   }
 }

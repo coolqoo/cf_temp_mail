@@ -60,7 +60,7 @@ export default function InboxList({
               autoCapitalize="none"
               autoComplete="off"
               spellCheck={false}
-              placeholder="All recipients"
+              placeholder="Filter by recipient"
               value={recipient}
               onChange={(event) => setRecipient(event.target.value)}
               aria-describedby="recipient-hint"
@@ -102,6 +102,19 @@ export default function InboxList({
           onClick={() => setFilters(filterToAddress, true)}
         >
           Unread <span className="tiny-dot" />
+        </button>
+        <button
+          className="icon-button mobile-refresh"
+          onClick={refreshList}
+          disabled={isLoadingList}
+          aria-label="Refresh inbox"
+          title="Refresh inbox"
+        >
+          <Icon
+            name="refresh"
+            size={18}
+            className={isLoadingList ? "spin" : ""}
+          />
         </button>
       </div>
       {filterToAddress && (

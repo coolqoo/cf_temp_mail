@@ -175,6 +175,19 @@ export default function InboxShell() {
               saved connection.
             </p>
           </div>
+          <button
+            className="auto-refresh"
+            role="switch"
+            aria-label="Auto-refresh inbox"
+            aria-checked={autoRefresh}
+            onClick={() => setAutoRefresh(!autoRefresh)}
+            title="Refresh the inbox every 30 seconds"
+          >
+            <span className="switch-track" aria-hidden="true">
+              <span />
+            </span>
+            Auto-refresh inbox every 30 seconds
+          </button>
           <div className="modal-actions">
             <button className="button" onClick={() => setSettings(false)}>
               Close
