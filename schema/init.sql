@@ -17,3 +17,9 @@ CREATE INDEX IF NOT EXISTS idx_emails_received_at_desc
 
 CREATE INDEX IF NOT EXISTS idx_emails_is_read_received_at_desc
   ON emails(is_read, received_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_emails_to_address_received_at_desc
+  ON emails(to_address, received_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_emails_to_address_is_read_received_at_desc
+  ON emails(to_address, is_read, received_at DESC);
