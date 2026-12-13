@@ -166,15 +166,25 @@ async function handleListEmails(request: Request, env: Env, url: URL): Promise<R
        ORDER BY received_at DESC
        LIMIT ?${limitParamIndex} OFFSET ?${offsetParamIndex}`
     )
-    .bind(...whereParams, pageSize, offset)
+    .bind(...whereParams, pageSize + 1, offset)
     .all<Pick<EmailRecord, 'id' | 'address' | 'to_address' | 'sender' | 'subject' | 'received_at' | 'is_read' | 'verification_code' | 'verification_link'>>();
 
-  const countResult = await env.DB
-    .prepare(`SELECT COUNT(*) AS total FROM emails ${whereSql}`)
-    .bind(...whereParams)
-    .first<{ total: number | string }>();
-  const total = Number(countResult?.total ?? 0);
-  const items = (rowsResult.results ?? []).map(mapListItem);
+  const fetchedRows = rowsResult.results ?? [];
+  const hasMore = fetchedRows.length > pageSize;
+  const pageRows = hasMore ? fetchedRows.slice(0, pageSize) : fetchedRows;
+
+  let total: number;
+  if (!hasMore && (offset === 0 || pageRows.length > 0)) {
+    total = offset + pageRows.length;
+  } else {
+    const countResult = await env.DB
+      .prepare(`SELECT COUNT(*) AS total FROM emails ${whereSql}`)
+      .bind(...whereParams)
+      .first<{ total: number | string }>();
+    total = Number(countResult?.total ?? 0);
+  }
+
+  const items = pageRows.map(mapListItem);
 
   return json(
     {
