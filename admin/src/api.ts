@@ -1,4 +1,10 @@
-import type { Email, EmailPage } from "./types";
+import type {
+  Email,
+  EmailPage,
+  MailConfig,
+  OutgoingMessage,
+  SentPage,
+} from "./types";
 
 async function request(
   baseUrl: string,
@@ -80,4 +86,65 @@ export async function deleteEmail(baseUrl: string, secret: string, id: string) {
   await request(baseUrl, secret, `/api/emails/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
+}
+
+export async function mailConfig(
+  baseUrl: string,
+  secret: string,
+  signal: AbortSignal,
+): Promise<MailConfig | null> {
+  const response = await fetch(`${baseUrl}/api/mail/config`, {
+    headers: { Authorization: `Bearer ${secret}` },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+  });
+  if (response.status === 404) return null; // Older, receive-only Worker
+  if (!response.ok) throw new Error("Check mail settings on the Worker.");
+  const config: MailConfig = await response.json();
+  return config.senders.length ? config : null;
+}
+
+export async function sendMail(
+  baseUrl: string,
+  secret: string,
+  message: OutgoingMessage,
+  key: string,
+) {
+  const response = await fetch(`${baseUrl}/api/send`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${secret}`,
+      "Content-Type": "application/json",
+      "Idempotency-Key": key,
+    },
+    body: JSON.stringify(message),
+    signal: AbortSignal.timeout(25000),
+  });
+  if (response.status === 401) return { error: "Check your sending secret." };
+  return response.json() as Promise<{ status?: string; error?: string }>;
+}
+
+export async function sentPage(
+  baseUrl: string,
+  secret: string,
+  page: number,
+  signal: AbortSignal,
+): Promise<SentPage> {
+  return (
+    await request(baseUrl, secret, `/api/sent?page=${page}`, { signal })
+  ).json();
+}
+
+export async function sentDetail(
+  baseUrl: string,
+  secret: string,
+  id: string,
+  signal: AbortSignal,
+): Promise<OutgoingMessage> {
+  const res = await request(
+    baseUrl,
+    secret,
+    `/api/sent/${encodeURIComponent(id)}`,
+    { signal },
+  );
+  return (await res.json()).message;
 }

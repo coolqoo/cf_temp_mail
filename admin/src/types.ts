@@ -3,6 +3,7 @@ export interface Email {
   address: string;
   toAddress: string;
   sender: string;
+  replyTo?: string | null;
   subject: string;
   receivedAt: string;
   isRead: boolean;
@@ -18,4 +19,33 @@ export interface EmailPage {
   page: number;
   pageSize: number;
   totalPages: number;
+}
+
+export interface MailConfig {
+  senders: string[];
+  separateSecret: boolean;
+}
+
+export interface OutgoingMessage {
+  from: string;
+  to: string[];
+  subject: string;
+  text?: string;
+  html?: string;
+  replyToId?: string;
+}
+
+export interface SentItem {
+  id: string;
+  createdAt: string;
+  status: "sending" | "accepted" | "failed" | "unknown";
+  sender: string;
+  to: string[];
+  subject: string;
+}
+
+export interface SentPage {
+  items: SentItem[];
+  page: number;
+  hasMore: boolean;
 }

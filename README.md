@@ -8,7 +8,8 @@ A full-stack catch-all temporary mailbox system built on Cloudflare's ecosystem:
 - **Full-Stack Solution**:
   - **Backend**: Cloudflare Worker for email ingestion and REST API.
   - **Frontend**: Modern React-based Admin Dashboard (Cloudflare Pages).
-- **Secure**: All API endpoints and the dashboard are protected by a shared secret.
+- **Optional outbound mail**: Compose, reply and view submission history. Route senders to SMTP, Resend, Cloudflare or a custom HTTPS gateway. [Setup and API](docs/outbound.md).
+- **Authentication**: A shared secret protects the inbox and dashboard. A separate sending secret is optional.
 - **Efficient**: Structured email storage in D1, ignoring attachments to save space.
 - **Managed**: Built-in support for listing, reading, marking status, and deleting emails.
 - **Responsive Admin**: A split-pane desktop workspace and full-screen mobile reader, with recipient filtering, automatic read status, a read/unread switch, verification-code copying, and persistent light/night themes.
@@ -114,6 +115,8 @@ Publish the generated `admin/dist` directory to Cloudflare Pages. See [the admin
 All requests must include one of the following headers for authentication:
 - `Authorization: Bearer <your-secret>`
 - `x-api-key: <your-secret>`
+
+For outgoing mail see [POST /api/send, sender configuration and sent history](docs/outbound.md#api). Existing installations must run migration 004 once before enabling sending.
 
 ### 1. List Emails
 Retrieve a list of received emails with recipient filtering and pagination support.

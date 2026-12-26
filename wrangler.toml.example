@@ -12,3 +12,15 @@ database_id = "YOUR_DATABASE_ID_HERE"
 APP_NAME = "Personal Temp Mail"
 
 # Set API_SECRET via `npx wrangler secret put API_SECRET`
+
+# Optional outbound mail. For an existing D1 database, apply migration_004_outbound.sql first.
+# Choose ONE provider under [vars]. Credentials belong in Worker Secrets.
+# MAIL_PROVIDER = "resend"
+# MAIL_FROM_DOMAIN = "example.com"
+# MAIL_RATE_LIMIT = "10"
+# Set RESEND_API_KEY and optionally SEND_SECRET.
+#
+# SMTP, Cloudflare, custom HTTPS and multiple routes are documented in docs/outbound.md.
+# For MAIL_PROVIDER = "cloudflare" also enable the binding below.
+# [[send_email]]
+# name = "EMAIL"

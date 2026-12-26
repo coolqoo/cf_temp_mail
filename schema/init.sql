@@ -9,7 +9,10 @@ CREATE TABLE IF NOT EXISTS emails (
   received_at TEXT NOT NULL,
   is_read INTEGER NOT NULL DEFAULT 0 CHECK (is_read IN (0, 1)),
   verification_code TEXT,
-  verification_link TEXT
+  verification_link TEXT,
+  reply_to TEXT,
+  message_id TEXT,
+  thread_references TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_emails_received_at_desc
@@ -23,3 +26,15 @@ CREATE INDEX IF NOT EXISTS idx_emails_to_address_received_at_desc
 
 CREATE INDEX IF NOT EXISTS idx_emails_to_address_is_read_received_at_desc
   ON emails(to_address, is_read, received_at DESC);
+
+CREATE TABLE IF NOT EXISTS sent_emails (
+  id TEXT PRIMARY KEY,
+  request_key TEXT UNIQUE,
+  provider TEXT NOT NULL,
+  provider_id TEXT,
+  message TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('sending', 'accepted', 'failed', 'unknown')),
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sent_created_at ON sent_emails(created_at DESC);

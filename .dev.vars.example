@@ -1,1 +1,6 @@
 API_SECRET=replace-with-a-long-random-secret
+# Optional. Uncomment only the secrets needed by your outbound configuration.
+# SEND_SECRET=replace-with-a-different-long-random-secret
+# RESEND_API_KEY=replace-with-your-key
+# SMTP_PASSWORD=replace-with-your-password
+# MAIL_TOKEN=replace-with-your-gateway-token

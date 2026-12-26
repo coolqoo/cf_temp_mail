@@ -3,6 +3,7 @@ import { useAppContext } from "../context";
 import type { Email } from "../types";
 import { useTheme } from "../theme";
 import {
+  emailDocument,
   senderName,
   senderAddress,
   senderColor,
@@ -14,16 +15,13 @@ import CopyButton from "./CopyButton";
 import Modal from "./Modal";
 import "./DetailPane.css";
 
-// Email documents remain isolated, with active content and external resources blocked.
-function emailDocument(html: string, dark: boolean) {
-  const darkStyles = dark
-    ? "html{color-scheme:dark}body{background:#111b2c!important;color:#d9e2f2!important}body *:not(a):not(img):not(svg):not(path){color:inherit!important;background-color:transparent!important;background-image:none!important;border-color:#34425a!important}a{color:#93b4ff!important}"
-    : "";
-  const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><style>html{color-scheme:light;overflow-wrap:anywhere}body{margin:0;padding:20px;box-sizing:border-box;font-family:Arial,sans-serif;font-size:15px;line-height:1.6;color:#334155;background:white}img,svg,video{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere}a{color:#2563eb}${darkStyles}</style>`;
-  return `<!doctype html><html><head>${policy}</head><body>${html}</body></html>`;
-}
-
-export default function DetailPane({ onBack }: { onBack: () => void }) {
+export default function DetailPane({
+  onBack,
+  onReply,
+}: {
+  onBack: () => void;
+  onReply?: (email: Email) => void;
+}) {
   const {
     selectedEmailDetail,
     selectedEmailId,
@@ -69,6 +67,7 @@ export default function DetailPane({ onBack }: { onBack: () => void }) {
           key={selectedEmailDetail.id}
           email={selectedEmailDetail}
           onBack={onBack}
+          onReply={onReply}
         />
       ) : (
         <>
@@ -112,8 +111,10 @@ export default function DetailPane({ onBack }: { onBack: () => void }) {
 function MessageContent({
   email,
   onBack,
+  onReply,
 }: {
   email: Email;
+  onReply?: (email: Email) => void;
   onBack: () => void;
 }) {
   const {
@@ -187,6 +188,15 @@ function MessageContent({
           )}
         </span>
         <div className="detail-toolbar-actions">
+          {onReply && (
+            <button
+              className="text-button reply-button"
+              onClick={() => onReply(email)}
+              disabled={isMutating}
+            >
+              <Icon name="reply" size={16} /> Reply
+            </button>
+          )}
           <button
             className="icon-button"
             aria-label="Previous message"

@@ -1,0 +1,184 @@
+.mail-actions,
+.mail-success,
+.reply-button,
+.compose-format,
+.compose-format label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mail-dialog {
+  width: 600px;
+  overscroll-behavior: contain;
+}
+.mail-dialog .inline-error {
+  margin-top: 12px;
+}
+.compose-fields {
+  display: grid;
+  gap: 13px;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--secondary);
+}
+.compose-fields > label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.compose-fields p {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: -8px;
+  overflow-wrap: anywhere;
+}
+.compose-fields input:not([type="checkbox"]),
+.compose-fields select,
+.compose-fields textarea {
+  background: var(--surface-soft);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 9px 11px;
+  width: 100%;
+  min-width: 0;
+}
+.compose-fields textarea {
+  resize: vertical;
+  line-height: 1.6;
+  min-height: 110px;
+  margin-top: -8px;
+}
+.compose-fields :focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+.compose-format {
+  justify-content: space-between;
+}
+.compose-format input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.mail-success {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  padding: 12px;
+  border-radius: 8px;
+  margin-bottom: 12px;
+}
+.sent-empty {
+  color: var(--muted);
+  text-align: center;
+  padding: 36px 0;
+}
+.sent-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  width: 100%;
+  gap: 5px 14px;
+  padding: 14px 6px;
+  border-bottom: 1px solid var(--line);
+  color: var(--secondary);
+  text-align: left;
+  font-size: 12px;
+}
+.sent-row:hover {
+  background: var(--surface-soft);
+}
+.sent-row strong {
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--ink);
+}
+.sent-row time,
+.sent-status {
+  text-align: right;
+}
+.sent-status {
+  color: var(--accent-text);
+  text-transform: capitalize;
+}
+.sent-status.failed,
+.sent-status.unknown {
+  color: var(--danger);
+}
+.sent-detail {
+  overflow-wrap: anywhere;
+  color: var(--secondary);
+  font-size: 13px;
+}
+.sent-detail h3 {
+  color: var(--ink);
+  margin: 16px 0;
+}
+.sent-detail pre,
+.sent-detail iframe {
+  display: block;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 16px 0 0;
+  width: 100%;
+}
+.sent-detail pre {
+  white-space: pre-wrap;
+  font: inherit;
+  padding: 16px;
+}
+.sent-detail iframe {
+  height: 46dvh;
+}
+@media (max-width: 899px) {
+  .inbox-shell:not(.has-selection) .page-heading.has-mail {
+    display: flex;
+    padding: 8px 12px 2px;
+    background: var(--surface);
+    gap: 8px;
+  }
+  .page-heading.has-mail h1 {
+    font-size: 21px;
+  }
+  .has-mail .auto-refresh,
+  .has-mail .refresh-button,
+  .has-mail p {
+    display: none;
+  }
+  .mail-actions .button {
+    padding: 7px 11px;
+  }
+  .compose-fields textarea {
+    height: clamp(110px, 20dvh, 175px);
+  }
+  .mail-dialog .modal-heading {
+    margin-bottom: 14px;
+  }
+  .mail-dialog .modal-actions {
+    margin-top: 16px;
+  }
+  .compose-fields input:not([type="checkbox"]),
+  .compose-fields select,
+  .compose-fields textarea {
+    font-size: 16px;
+  }
+  .mail-dialog {
+    padding: 16px;
+    max-width: calc(100vw - 16px);
+  }
+}
+@media (max-width: 400px) {
+  .detail-toolbar-actions:has(.reply-button) {
+    gap: 0;
+  }
+  .reply-button svg,
+  .detail-toolbar-actions:has(.reply-button) .toolbar-divider {
+    display: none;
+  }
+}

@@ -8,7 +8,8 @@
 - **全栈解决方案**:
   - **后端 (Backend)**: 由 Cloudflare Worker 提供邮件接收处理和 REST API。
   - **前端 (Admin UI)**: 基 React 开发的现代化管理后台，部署在 Cloudflare Pages。
-- **安全保障**: 所有的 API 端点和后台登录都由一个共享密钥（Secret）保护。
+- **可选发信**：支持写信、回复和查看发送记录，可按发件地址或域名选择 SMTP、Resend、Cloudflare 或自定义 HTTPS 网关。
+- **访问控制**：收件箱和后台使用共享密钥，可为发送接口另设密钥。
 - **高效存储**: 邮件结构化存储在 D1 数据库中，为了节省存储空间，目前默认忽略附件。
 - **管理功能**: 支持邮件列表分页查询、内容阅读、已读/未读状态切换及永久删除。
 - **后台体验**: 打开邮件时只加载详情面板，不重新加载邮件列表，浏览旧邮件时侧栏滚动位置会保持不变。
@@ -100,6 +101,33 @@ npm run deploy
 3. 将操作设置为 **Send to Worker**，并选择你刚才部署的 `temp-mail` Worker。
 
 ---
+
+## 启用发信
+
+默认只收信。新建数据库已包含发信表，已有数据库需先执行一次迁移，保留旧邮件。
+
+```bash
+npx wrangler d1 execute temp_mail --remote --file=./schema/migration_004_outbound.sql
+```
+
+以 Resend 为例，先验证发信域名并保留 Cloudflare 收信所用的 MX 记录。在 `wrangler.toml` 现有的 `[vars]` 下加入以下配置。
+
+```toml
+MAIL_PROVIDER = "resend"
+MAIL_FROM_DOMAIN = "example.com"
+```
+
+`MAIL_FROM_DOMAIN` 允许该域名下的任意前缀。只允许单个地址时，改用 `MAIL_FROM = "admin@example.com"`。两者选一。
+
+```bash
+npx wrangler secret put RESEND_API_KEY
+npx wrangler secret put SEND_SECRET
+npm run deploy
+```
+
+`SEND_SECRET` 可选。设置后只有该密钥能调用 `POST /api/send`，后台发信时会提示输入。未设置时沿用 `API_SECRET`。重新发布管理后台后，可通过 Compose 写信、Reply 回复、Sent 查看提交结果。服务商接受邮件后仍可能退信。旧邮件缺少原始邮件头，回复时可能无法归入原会话。
+
+[完整配置与接口说明](outbound.md) 包括 SMTP、Cloudflare、自定义网关和多通道路由。完整地址优先于同域通配规则，未匹配的发件地址会被拒绝。默认每分钟最多提交 10 封。发送记录含正文和收件人，保存在 D1。
 
 ## 常用 API
 

@@ -33,6 +33,12 @@ Publish `dist/` to your static host, such as Cloudflare Pages. No frontend envir
 - Auto-refresh is optional, runs every 30 seconds, and pauses while the page is hidden.
 - HTML and plain text views, verification-code copying, sender/recipient copying, and message ID copying are available in the reader.
 
+## Outbound mail
+
+When [sending is enabled on the Worker](../docs/outbound.md), use Compose to write plain text or HTML source. Enter one or more comma-separated recipients. Reply suggests the actual envelope recipient as the sender when allowed, and the incoming Reply-To or From as the destination. Verify both before sending. If the Worker requires a separate send secret, enter it for each submission. The dashboard does not persist it.
+
+Sent opens a paginated log of attempts and message bodies. Accepted means the upstream service accepted the submission. Check provider logs before resending an unconfirmed message.
+
 ## Appearance and accessibility
 
 The interface uses cool slate surfaces and blue accents. The Night switch is available before and after connecting. It follows the device preference until changed, then saves the choice in this browser and restores it before the page renders. Light and dark themes include controls, empty/error states, dialogs, and email content. In night mode, the HTML reader adapts text and background colors for readability.

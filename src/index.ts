@@ -1,9 +1,9 @@
 import PostalMime, { type Address, type Email } from 'postal-mime';
 import { extractVerificationInfo } from './verification';
+import { handleMail } from './mail/service';
+import type { MailEnv } from './mail/types';
 
-interface Env {
-  DB: D1Database;
-  API_SECRET: string;
+interface Env extends MailEnv {
   APP_NAME?: string;
 }
 
@@ -19,6 +19,7 @@ interface EmailRecord {
   is_read: number;
   verification_code: string | null;
   verification_link: string | null;
+  reply_to?: string | null;
 }
 
 interface EmailListItem {
@@ -35,6 +36,7 @@ interface EmailListItem {
 
 const JSON_HEADERS = {
   'content-type': 'application/json; charset=utf-8',
+  'cache-control': 'no-store',
 };
 
 export default {
@@ -51,12 +53,18 @@ export default {
         });
       }
 
-      if (!isAuthorized(request, env.API_SECRET)) {
+      const url = new URL(request.url);
+      const pathname = url.pathname.replace(/\/+$/, '') || '/';
+      const sending = request.method === 'POST' && pathname === '/api/send';
+      if (!isAuthorized(request, sending ? env.SEND_SECRET ?? env.API_SECRET : env.API_SECRET)) {
         return json({ error: 'Unauthorized' }, 401, request);
       }
 
-      const url = new URL(request.url);
-      const pathname = url.pathname.replace(/\/+$/, '') || '/';
+      if (sending || (request.method === 'GET' &&
+          (pathname === '/api/mail/config' || /^\/api\/sent(?:\/[^/]+)?$/.test(pathname)))) {
+        const { body, code } = await handleMail(request, env, url, pathname);
+        return json(body, code, request);
+      }
 
       if (request.method === 'GET' && pathname === '/api/emails') {
         return handleListEmails(request, env, url);
@@ -89,23 +97,21 @@ async function storeIncomingEmail(message: ForwardableEmailMessage, env: Env): P
   const parsed = await PostalMime.parse(rawEmail);
   const record = normalizeIncomingEmail(message, parsed);
 
-  await env.DB.prepare(
-    `INSERT INTO emails (id, address, to_address, sender, subject, text_body, html_body, received_at, is_read, verification_code, verification_link)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10)`
-  )
-    .bind(
-      record.id,
-      record.address,
-      record.to_address,
-      record.sender,
-      record.subject,
-      record.text_body,
-      record.html_body,
-      record.received_at,
-      record.verification_code,
-      record.verification_link,
-    )
-    .run();
+  const replyTo = parsed.replyTo?.[0]?.address || parsed.from?.address || message.from;
+  const columns = 'id, address, to_address, sender, subject, text_body, html_body, received_at, is_read, verification_code, verification_link';
+  const values = [record.id, record.address, record.to_address, record.sender, record.subject,
+    record.text_body, record.html_body, record.received_at, 0, record.verification_code, record.verification_link];
+  try {
+    await env.DB.prepare(
+      `INSERT INTO emails (${columns}, reply_to, message_id, thread_references)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(...values, replyTo, parsed.messageId ?? null, parsed.references ?? parsed.inReplyTo ?? null).run();
+  } catch (error) {
+    // Keep receiving on existing deployments until migration 004 is applied.
+    if (!(error instanceof Error) || !error.message.includes('no column named reply_to')) throw error;
+    await env.DB.prepare(`INSERT INTO emails (${columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(...values).run();
+  }
 }
 
 function normalizeIncomingEmail(message: ForwardableEmailMessage, parsed: Email): EmailRecord {
@@ -201,9 +207,7 @@ async function handleListEmails(request: Request, env: Env, url: URL): Promise<R
 
 async function handleGetEmail(request: Request, env: Env, id: string): Promise<Response> {
   const record = await env.DB.prepare(
-    `SELECT id, address, to_address, sender, subject, text_body, html_body, received_at, is_read, verification_code, verification_link
-     FROM emails
-     WHERE id = ?1`
+    'SELECT * FROM emails WHERE id = ?1'
   )
     .bind(id)
     .first<EmailRecord>();
@@ -218,6 +222,7 @@ async function handleGetEmail(request: Request, env: Env, id: string): Promise<R
       address: record.address,
       toAddress: record.to_address,
       sender: record.sender,
+      replyTo: record.reply_to ?? null,
       subject: record.subject,
       textBody: record.text_body,
       htmlBody: record.html_body,
@@ -363,8 +368,8 @@ function corsHeaders(request: Request): HeadersInit {
   const origin = request.headers.get('origin') ?? '*';
   return {
     'access-control-allow-origin': origin,
-    'access-control-allow-methods': 'GET, PATCH, DELETE, OPTIONS',
-    'access-control-allow-headers': 'Content-Type, Authorization, x-api-key',
+    'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    'access-control-allow-headers': 'Content-Type, Authorization, x-api-key, Idempotency-Key',
     'access-control-max-age': '86400',
     vary: 'Origin',
   };
