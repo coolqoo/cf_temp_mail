@@ -29,9 +29,17 @@ Publish `dist/` to your static host, such as Cloudflare Pages. No frontend envir
 - Messages are marked read only after their content has loaded and the reader is visible. Loading the inbox does not automatically select or mark a message read.
 - The Read / Unread switch changes message status. Manually marking the open message unread keeps it unread during refreshes. Opening it again marks it read.
 - When a message becomes read in the Unread view, it leaves the list while its reader stays open. The next unread message is never automatically opened.
-- Pagination uses 20 messages per page. Filters, status changes, and deletion reconcile the totals and page bounds.
-- Auto-refresh is optional, runs every 30 seconds, and pauses while the page is hidden.
+- Pagination fetches `COUNT(*)` once per filter (or manual page-1 refresh), computes page totals locally, and navigates with keyset cursors (`cursor` + `includeTotal=0`) to keep D1 row reads low. Reading a message in All mail does not reload the list.
+- Auto-refresh is optional, refreshes the current filter on page 1 every 30 seconds without requesting a recount, and pauses while the page is hidden.
 - HTML and plain text views, verification-code copying, sender/recipient copying, and message ID copying are available in the reader.
+
+## Outbound mail
+
+Open **Connection settings → Outbound mail settings** to configure outbound providers (SMTP, Resend, Custom HTTPS, or Cloudflare EMAIL), sender routes, rate limits, and the global enable switch. Provider credentials are encrypted in D1 with `CONFIG_ENCRYPTION_KEY` on the Worker and are never echoed back to the browser. Leave a saved credential field blank for the same provider name and type to keep it unchanged, including when intentionally changing its destination. Only use trusted destinations. Concurrent edits must be reloaded before saving.
+
+Once enabled, use Compose to write plain text or HTML source. Enter one or more comma-separated recipients. Reply suggests the actual envelope recipient as the sender when allowed, and the incoming Reply-To or From as the destination. Verify both before sending. If the Worker requires a separate send secret, enter it for each submission. The dashboard does not persist it.
+
+Sent opens a paginated log of attempts and message bodies, including when outbound sending has been stopped. Accepted means the upstream service accepted the submission. Check provider logs before resending an unconfirmed message.
 
 ## Appearance and accessibility
 

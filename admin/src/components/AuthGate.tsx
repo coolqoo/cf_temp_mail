@@ -41,15 +41,11 @@ export default function AuthGate() {
     setConnecting(true);
     const baseUrl = validUrl.href.replace(/\/+$/, "");
     try {
-      await fetchEmails(
-        baseUrl,
-        secret.trim(),
-        1,
-        1,
-        undefined,
-        undefined,
-        AbortSignal.timeout(15000),
-      );
+      await fetchEmails(baseUrl, secret.trim(), {
+        pageSize: 1,
+        includeTotal: false,
+        signal: AbortSignal.timeout(15000),
+      });
       login(baseUrl, secret.trim());
     } catch (err) {
       setLocalError(

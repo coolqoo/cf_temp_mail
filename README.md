@@ -8,7 +8,8 @@ A full-stack catch-all temporary mailbox system built on Cloudflare's ecosystem:
 - **Full-Stack Solution**:
   - **Backend**: Cloudflare Worker for email ingestion and REST API.
   - **Frontend**: Modern React-based Admin Dashboard (Cloudflare Pages).
-- **Secure**: All API endpoints and the dashboard are protected by a shared secret.
+- **Optional outbound mail**: Compose, reply and view submission history. Route senders to SMTP, Resend, Cloudflare or a custom HTTPS gateway. [Setup and API](docs/outbound.md).
+- **Authentication**: A shared secret protects the inbox and dashboard. A separate sending secret is optional.
 - **Efficient**: Structured email storage in D1, ignoring attachments to save space.
 - **Managed**: Built-in support for listing, reading, marking status, and deleting emails.
 - **Responsive Admin**: A split-pane desktop workspace and full-screen mobile reader, with recipient filtering, automatic read status, a read/unread switch, verification-code copying, and persistent light/night themes.
@@ -115,6 +116,8 @@ All requests must include one of the following headers for authentication:
 - `Authorization: Bearer <your-secret>`
 - `x-api-key: <your-secret>`
 
+For outgoing mail see [POST /api/send, Admin settings and sent history](docs/outbound.md#outbound-api). For an existing database follow the [004 → 005 → 006 upgrade instructions](docs/outbound.md#upgrade) and configure `CONFIG_ENCRYPTION_KEY` before saving providers in the admin dashboard.
+
 ### 1. List Emails
 Retrieve a list of received emails with recipient filtering and pagination support.
 
@@ -123,10 +126,18 @@ Retrieve a list of received emails with recipient filtering and pagination suppo
 **Query Parameters:**
 | Parameter | Type | Required | Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `page` | `number` | No | `1` | Page number |
+| `page` | `number` | No | `1` | Legacy offset page number (kept for compatibility; omit when using `cursor`) |
+| `cursor` | `string` | No | - | Opaque keyset pagination cursor returned as `nextCursor` (skips `OFFSET` and skips `COUNT(*)` by default) |
+| `includeTotal` | `boolean` | No | `true` without `cursor`, `false` with `cursor` | Set `0` to skip `COUNT(*)` on multi-page lists (`total`/`totalPages` return `null`) |
 | `pageSize` | `number` | No | `20` | Items per page (max 100) |
-| `to_address` | `string` | No | - | Filter by a specific recipient address (e.g., `user@example.com`) |
+| `address` | `string` | No | - | Exact envelope recipient, case-insensitive. Use this for a mailbox, even when the visible To header names a different recipient. |
+| `since` | `string` | No | - | Only messages with `receivedAt` strictly later than the supplied timestamp, e.g. `2026-01-01T00:00:00.000Z`. |
+| `to_address` | `string` | No | - | Existing exact, case-sensitive filter on the displayed To header (may contain a display name). |
 | `unread` | `boolean` | No | `false` | Filter for unread emails only (`1`, `true`, `yes`, or `on`) |
+
+New arrivals are timestamped by the Worker, not the sender's Date header. Older rows keep their original timestamps; do not let a legacy future Date header advance a polling watermark beyond the current time. Filters combine with AND. For incremental polling, fetch every page in the window before advancing `since`; overlap the prior boundary and deduplicate by local `id` so messages with the same timestamp are not dropped.
+
+Both list and detail include `messageId` and `inReplyTo` (RFC header IDs, null if unknown) and `references` (ordered array, empty if unavailable). For legacy data these are best-effort; raw headers not stored at receive time cannot be recovered.
 
 **Response Example:**
 ```json
@@ -141,6 +152,9 @@ Retrieve a list of received emails with recipient filtering and pagination suppo
       "address": "test@yourdomain.com",
       "toAddress": "Recipient Name <test@yourdomain.com>",
       "sender": "Sender <sender@example.com>",
+      "messageId": "<m2@example.com>",
+      "inReplyTo": "<m1@example.com>",
+      "references": ["<m1@example.com>"],
       "subject": "Your Verification Code",
       "receivedAt": "2024-03-31T10:00:00.000Z",
       "isRead": false,
@@ -166,6 +180,9 @@ Retrieve the full content of a specific email, including the message body.
   "toAddress": "Recipient Name <test@yourdomain.com>",
   "sender": "Sender <sender@example.com>",
   "subject": "Your Verification Code",
+  "messageId": "<m2@example.com>",
+  "inReplyTo": "<m1@example.com>",
+  "references": ["<m1@example.com>"],
   "textBody": "Hello, your code is 123456...",
   "htmlBody": "<html>...</html>",
   "receivedAt": "2024-03-31T10:00:00.000Z",

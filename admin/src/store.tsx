@@ -19,8 +19,10 @@ const initialState: AppState = {
   isAuthenticated: false,
   emails: [],
   totalEmails: 0,
+  totalEmailsEstimated: false,
   currentPage: 1,
   pageSize: 20,
+  hasMore: false,
   selectedEmailId: null,
   selectedEmailDetail: null,
   filterToAddress: "",
@@ -59,6 +61,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const openedEmail = useRef<string | null>(null);
   const readLocks = useRef(new Set<string>());
   const deleteLock = useRef(false);
+  // Fetch COUNT(*) once per filter / manual page-1 refresh; skip it for cursor paging, reads, deletes, and idle polls.
+  const needTotalRef = useRef(true);
+  const pageCursorsRef = useRef<Array<string | null>>([null]);
+  const nextCursorRef = useRef<string | null>(null);
   // Reconcile responses that began before a successful status change.
   const statusRevision = useRef(0);
   const changedStatuses = useRef(
@@ -70,9 +76,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     isAuthenticated,
     currentPage,
     pageSize,
+    hasMore,
     filterToAddress,
     filterUnreadOnly,
     selectedEmailId,
+    isLoadingList,
   } = state;
   const update = useCallback(
     (data: Partial<AppState>) => setState((prev) => ({ ...prev, ...data })),
@@ -84,6 +92,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     session.current++;
     openedEmail.current = null;
     changedStatuses.current.clear();
+    needTotalRef.current = true;
+    pageCursorsRef.current = [null];
+    nextCursorRef.current = null;
     try {
       localStorage.removeItem("tm_api_url");
       localStorage.removeItem("tm_api_secret");
@@ -96,6 +107,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     session.current++;
     openedEmail.current = null;
     changedStatuses.current.clear();
+    needTotalRef.current = true;
+    pageCursorsRef.current = [null];
+    nextCursorRef.current = null;
     const cleanUrl = url.replace(/\/+$/, "");
     try {
       localStorage.setItem("tm_api_url", cleanUrl);
@@ -128,41 +142,71 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!isAuthenticated) return;
     const controller = new AbortController();
     const revision = statusRevision.current;
-    fetchEmails(
-      apiBaseUrl,
-      apiSecret,
-      currentPage,
+    const activeSession = session.current;
+    const cursor = currentPage === 1 ? null : (pageCursorsRef.current[currentPage - 1] ?? null);
+    const wantTotal = currentPage === 1 && needTotalRef.current;
+
+    fetchEmails(apiBaseUrl, apiSecret, {
       pageSize,
-      filterToAddress,
-      filterUnreadOnly,
-      controller.signal,
-    )
+      page: currentPage,
+      cursor,
+      toAddress: filterToAddress,
+      unreadOnly: filterUnreadOnly,
+      includeTotal: wantTotal,
+      signal: controller.signal,
+    })
       .then((data) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || session.current !== activeSession) return;
         const reconciled = data.items.map((email) => {
           const change = changedStatuses.current.get(email.id);
           return change && change.revision > revision
             ? { ...email, isRead: change.isRead }
             : email;
         });
-        const emails = filterUnreadOnly
+        const visibleEmails = filterUnreadOnly
           ? reconciled.filter((email) => !email.isRead)
           : reconciled;
-        const total = Math.max(
-          0,
-          data.total - (reconciled.length - emails.length),
-        );
-        const validPage = Math.max(1, Math.ceil(total / pageSize));
+        const serverHasMore =
+          typeof data.hasMore === "boolean"
+            ? data.hasMore
+            : typeof data.total === "number"
+              ? currentPage * pageSize < data.total
+              : false;
+        nextCursorRef.current = data.nextCursor ?? null;
+        if (wantTotal && typeof data.total === "number") {
+          needTotalRef.current = false;
+        }
+
         setState((prev) => {
-          if (currentPage > validPage)
-            return { ...prev, currentPage: validPage, isLoadingList: true };
+          if (visibleEmails.length === 0 && currentPage > 1 && !serverHasMore) {
+            needTotalRef.current = false;
+            pageCursorsRef.current = pageCursorsRef.current.slice(0, currentPage - 1);
+            return {
+              ...prev,
+              currentPage: currentPage - 1,
+              isLoadingList: true,
+              hasMore: false,
+            };
+          }
+          const observedCount = (currentPage - 1) * pageSize + visibleEmails.length;
+          // A page without COUNT cannot establish the current overall total.
+          // Keep the last known count (or the visible lower bound), but label it
+          // as an estimate rather than implying that idle polls ran a COUNT.
+          const totalEmailsEstimated = typeof data.total !== "number";
+          const totalEmails = totalEmailsEstimated
+            ? serverHasMore
+              ? Math.max(prev.totalEmails, observedCount + 1)
+              : observedCount
+            : Math.max(0, data.total! - (reconciled.length - visibleEmails.length));
           const current = reconciled.find(
             (email) => email.id === prev.selectedEmailId,
           );
           return {
             ...prev,
-            emails,
-            totalEmails: total,
+            emails: visibleEmails,
+            totalEmails,
+            totalEmailsEstimated,
+            hasMore: serverHasMore,
             isLoadingList: false,
             lastUpdated: new Date(),
             selectedEmailDetail:
@@ -173,7 +217,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       })
       .catch((error) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || session.current !== activeSession) return;
         update({ isLoadingList: false });
         handleFailure(error);
       });
@@ -242,36 +286,64 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [update],
   );
+
   const refreshList = useCallback(() => {
+    needTotalRef.current = currentPage === 1;
     update({ isLoadingList: true, error: null });
     setListVersion((version) => version + 1);
-    setDetailVersion((version) => version + 1);
-  }, [update]);
+  }, [currentPage, update]);
+
+  const pollNewEmails = useCallback(() => {
+    if (!isAuthenticated || isLoadingList || currentPage !== 1) return;
+    // Refresh a bounded, indexed first page rather than using the newest
+    // message as a time watermark. Legacy sender dates can be in the future,
+    // and two different arrivals can share the same millisecond.
+    needTotalRef.current = false;
+    update({ isLoadingList: true });
+    setListVersion((version) => version + 1);
+  }, [isAuthenticated, isLoadingList, currentPage, update]);
+
   const refreshDetail = useCallback(() => {
     update({ isLoadingDetail: true, detailError: null });
     setDetailVersion((version) => version + 1);
   }, [update]);
-  const setPage = useCallback(
-    (page: number) => {
-      if (page === currentPage) return;
-      openedEmail.current = null;
-      setState((prev) =>
-        page === prev.currentPage
-          ? prev
-          : {
-              ...prev,
-              currentPage: page,
-              isLoadingList: true,
-              selectedEmailId: null,
-              selectedEmailDetail: null,
-            },
-      );
-    },
-    [currentPage],
-  );
+
+  const nextPage = useCallback(() => {
+    if (!hasMore || isLoadingList) return;
+    needTotalRef.current = false;
+    openedEmail.current = null;
+    pageCursorsRef.current = [
+      ...pageCursorsRef.current.slice(0, currentPage),
+      nextCursorRef.current,
+    ];
+    setState((prev) => ({
+      ...prev,
+      currentPage: prev.currentPage + 1,
+      isLoadingList: true,
+      selectedEmailId: null,
+      selectedEmailDetail: null,
+    }));
+  }, [hasMore, isLoadingList, currentPage]);
+
+  const prevPage = useCallback(() => {
+    if (currentPage <= 1 || isLoadingList) return;
+    needTotalRef.current = false;
+    openedEmail.current = null;
+    setState((prev) => ({
+      ...prev,
+      currentPage: Math.max(1, prev.currentPage - 1),
+      isLoadingList: true,
+      selectedEmailId: null,
+      selectedEmailDetail: null,
+    }));
+  }, [currentPage, isLoadingList]);
+
   const setFilters = useCallback(
     (address: string, unread: boolean) => {
       if (address === filterToAddress && unread === filterUnreadOnly) return;
+      needTotalRef.current = true;
+      pageCursorsRef.current = [null];
+      nextCursorRef.current = null;
       openedEmail.current = null;
       setState((prev) =>
         address === prev.filterToAddress && unread === prev.filterUnreadOnly
@@ -281,6 +353,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               filterToAddress: address,
               filterUnreadOnly: unread,
               currentPage: 1,
+              hasMore: false,
               selectedEmailId: null,
               selectedEmailDetail: null,
               isLoadingList: true,
@@ -307,30 +380,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
           revision: ++statusRevision.current,
           isRead,
         });
+        let shouldReloadUnread = false;
         setState((prev) => {
-          const removing =
-            prev.filterUnreadOnly &&
-            isRead &&
-            prev.emails.some((email) => email.id === id);
-          const emails = removing
+          const existsInList = prev.emails.some((email) => email.id === id);
+          const removing = prev.filterUnreadOnly && isRead && existsInList;
+          const nextEmails = removing
             ? prev.emails.filter((email) => email.id !== id)
             : prev.emails.map((email) =>
                 email.id === id ? { ...email, isRead } : email,
               );
+          const delta = prev.filterUnreadOnly
+            ? removing
+              ? -1
+              : !isRead && !existsInList
+                ? 1
+                : 0
+            : 0;
+          if (
+            prev.filterUnreadOnly &&
+            ((!isRead && !existsInList) ||
+              (removing && nextEmails.length === 0 && prev.hasMore))
+          ) {
+            shouldReloadUnread = true;
+          }
           return {
             ...prev,
-            emails,
-            totalEmails: removing
-              ? Math.max(0, prev.totalEmails - 1)
-              : prev.totalEmails,
+            emails: nextEmails,
+            totalEmails: Math.max(0, prev.totalEmails + delta),
             selectedEmailDetail:
               prev.selectedEmailDetail?.id === id
                 ? { ...prev.selectedEmailDetail, isRead }
                 : prev.selectedEmailDetail,
           };
         });
-        // Keep the reader open even when its message leaves the unread results.
-        setListVersion((version) => version + 1);
+        if (shouldReloadUnread) {
+          needTotalRef.current = false;
+          setListVersion((version) => version + 1);
+        }
         return true;
       } catch (error) {
         if (session.current === activeSession) handleFailure(error);
@@ -372,6 +458,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       try {
         await deleteEmail(apiBaseUrl, apiSecret, id);
         if (session.current !== activeSession) return false;
+        needTotalRef.current = false;
         setState((prev) => ({
           ...prev,
           emails: prev.emails.filter((email) => email.id !== id),
@@ -404,10 +491,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...state,
         login,
         logout,
-        setPage,
+        nextPage,
+        prevPage,
         setFilters,
         selectEmail,
         refreshList,
+        pollNewEmails,
         refreshDetail,
         markAsRead,
         markOpenedEmailRead,

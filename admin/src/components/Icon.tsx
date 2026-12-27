@@ -1,5 +1,9 @@
 import type { CSSProperties } from "react";
 const paths = {
+  compose: "M14 5 19 10M4 20l5-1L21 7l-5-5L4 14l-1 7z",
+  plus: "M12 5v14M5 12h14",
+  send: "M21 3 3 10l8 3 3 8 7-18ZM11 13 21 3",
+  reply: "M10 6 3 12l7 6v-4c5 0 8 1 11 5-1-7-4-10-11-10V6Z",
   moon: "M20.8 13A8.9 8.9 0 0 1 11 3.2 9 9 0 1 0 20.8 13Z",
   sun: "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5",
   mail: "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm-1 2 9 6 9-6",

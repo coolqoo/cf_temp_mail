@@ -5,8 +5,14 @@ import DetailPane from "./DetailPane";
 import Modal from "./Modal";
 import Icon, { Brand } from "./Icon";
 import ThemeToggle from "./ThemeToggle";
+import Compose from "./Compose";
+import MailSettings from "./MailSettings";
+import Sent from "./Sent";
+import { mailConfig } from "../api";
+import type { Email, MailConfig } from "../types";
 import { endpointHost } from "../utils";
 import "./InboxShell.css";
+import "./Outbound.css";
 
 export default function InboxShell() {
   const {
@@ -14,13 +20,36 @@ export default function InboxShell() {
     error,
     clearError,
     apiBaseUrl,
+    apiSecret,
     selectedEmailId,
     selectEmail,
     refreshList,
+    pollNewEmails,
     isLoadingList,
     lastUpdated,
   } = useAppContext();
   const [settings, setSettings] = useState(false);
+  const [config, setConfig] = useState<MailConfig | null>(null);
+  const [configError, setConfigError] = useState(false);
+  const [configVersion, setConfigVersion] = useState(0);
+  const [dialog, setDialog] = useState<
+    "compose" | "sent" | "accepted" | "mail-settings" | Email | null
+  >(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    mailConfig(apiBaseUrl, apiSecret, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setConfig(data);
+        setConfigError(false);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setConfig(null);
+        setConfigError(true);
+      });
+    return () => controller.abort();
+  }, [apiBaseUrl, apiSecret, configVersion]);
   const [autoRefresh, setAutoRefresh] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const previousSelection = useRef(selectedEmailId);
@@ -41,10 +70,10 @@ export default function InboxShell() {
   useEffect(() => {
     if (!autoRefresh) return;
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible") refreshList();
+      if (document.visibilityState === "visible") void pollNewEmails();
     }, 30000);
     return () => clearInterval(timer);
-  }, [autoRefresh, refreshList]);
+  }, [autoRefresh, pollNewEmails]);
   const openEmail = (id: string) => {
     if (
       window.matchMedia("(max-width: 899px)").matches &&
@@ -90,7 +119,7 @@ export default function InboxShell() {
         </div>
       </header>
       <main className="inbox-main" id="mailbox">
-        <div className="page-heading">
+        <div className="page-heading has-mail">
           <div>
             <h1>Inbox</h1>
             <p>All incoming mail, in one place.</p>
@@ -121,6 +150,27 @@ export default function InboxShell() {
               />
               <span>{isLoadingList ? "Refreshing" : "Refresh"}</span>
             </button>
+            <div className="mail-actions">
+              <button
+                className="icon-button"
+                aria-label="Outbound mail settings"
+                title="Outbound mail settings"
+                onClick={() => setDialog("mail-settings")}
+              >
+                <Icon name="settings" size={16} />
+              </button>
+              <button className="button" onClick={() => setDialog("sent")}>
+                <Icon name="send" size={16} /> Sent
+              </button>
+              {config && (
+                <button
+                  className="button primary"
+                  onClick={() => setDialog("compose")}
+                >
+                  <Icon name="compose" size={16} /> Compose
+                </button>
+              )}
+            </div>
           </div>
         </div>
         {error && (
@@ -141,7 +191,7 @@ export default function InboxShell() {
         )}
         <div className="mail-workbench">
           <InboxList listRef={listRef} onOpen={openEmail} />
-          <DetailPane onBack={back} />
+          <DetailPane onBack={back} onReply={config ? setDialog : undefined} />
         </div>
         <footer className="workspace-footer">
           <span>
@@ -155,6 +205,27 @@ export default function InboxShell() {
           </span>
         </footer>
       </main>
+      {dialog === "mail-settings" && (
+        <MailSettings
+          onClose={() => setDialog(null)}
+          onSaved={() => setConfigVersion((value) => value + 1)}
+        />
+      )}
+      {(dialog === "sent" || dialog === "accepted") && (
+        <Sent
+          accepted={dialog === "accepted"}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {config && dialog &&
+        dialog !== "sent" && dialog !== "accepted" && dialog !== "mail-settings" && (
+          <Compose
+            config={config}
+            reply={dialog === "compose" ? undefined : dialog}
+            onClose={() => setDialog(null)}
+            onAccepted={() => setDialog("accepted")}
+          />
+        )}
       {settings && (
         <Modal title="Connection settings" onClose={() => setSettings(false)}>
           <div className="settings-icon">
@@ -163,6 +234,12 @@ export default function InboxShell() {
           <p className="modal-description">
             Your inbox connects directly to your Temp Mail server.
           </p>
+          {configError && (
+            <p className="inline-error" role="alert">
+              Couldn’t load sending options. Check the Worker configuration and
+              reload.
+            </p>
+          )}
           <div className="connection-detail">
             <span>API ENDPOINT</span>
             <strong>{endpointHost(apiBaseUrl)}</strong>
@@ -187,6 +264,16 @@ export default function InboxShell() {
               <span />
             </span>
             Auto-refresh inbox every 30 seconds
+          </button>
+          <button
+            className="button settings-outbound-button"
+            onClick={() => {
+              setSettings(false);
+              setDialog("mail-settings");
+            }}
+          >
+            <Icon name="send" size={16} />
+            Outbound mail settings
           </button>
           <div className="modal-actions">
             <button className="button" onClick={() => setSettings(false)}>

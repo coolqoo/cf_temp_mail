@@ -12,3 +12,14 @@ database_id = "YOUR_DATABASE_ID_HERE"
 APP_NAME = "Personal Temp Mail"
 
 # Set API_SECRET via `npx wrangler secret put API_SECRET`
+#
+# Optional outbound mail (configured in Admin -> Outbound mail settings):
+# Apply schema migrations 004, 005, and 006 on existing databases first.
+# Set CONFIG_ENCRYPTION_KEY via `npx wrangler secret put CONFIG_ENCRYPTION_KEY` (16+ chars).
+# Optionally set SEND_SECRET via `npx wrangler secret put SEND_SECRET`.
+#
+# To use Cloudflare Email Sending as a provider in Admin settings, uncomment:
+# [[send_email]]
+# name = "EMAIL"
+#
+# See docs/outbound.md for full setup instructions and API contract.
