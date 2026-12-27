@@ -1,3 +1,4 @@
+import { getMessages } from "./i18n";
 import type {
   Email,
   EmailPage,
@@ -5,6 +6,7 @@ import type {
   MailSettings,
   MailSettingsPayload,
   OutgoingMessage,
+  SentDetail,
   SentPage,
 } from "./types";
 
@@ -26,13 +28,9 @@ async function request(
   });
   if (!res.ok) {
     if (res.status === 401) throw new Error("Unauthorized");
-    if (res.status === 404)
-      throw new Error(
-        "This message is no longer available. Refresh your inbox to update the list.",
-      );
-    throw new Error(
-      `The server couldn’t complete this request (${res.status}). Please try again.`,
-    );
+    const { errors } = getMessages();
+    if (res.status === 404) throw new Error(errors.notFound);
+    throw new Error(errors.serverStatus(res.status));
   }
   return res;
 }
@@ -41,6 +39,7 @@ export interface FetchEmailsParams {
   pageSize: number;
   page?: number;
   cursor?: string | null;
+  address?: string;
   toAddress?: string;
   unreadOnly?: boolean;
   since?: string;
@@ -55,6 +54,7 @@ export async function fetchEmails(
     pageSize,
     page = 1,
     cursor,
+    address,
     toAddress,
     unreadOnly,
     since,
@@ -68,6 +68,7 @@ export async function fetchEmails(
   });
   if (cursor) params.set("cursor", cursor);
   else if (page > 1) params.set("page", String(page));
+  if (address) params.set("address", address);
   if (toAddress) params.set("to_address", toAddress);
   if (unreadOnly) params.set("unread", "1");
   if (since) params.set("since", since);
@@ -118,7 +119,7 @@ export async function mailConfig(
     headers: { Authorization: `Bearer ${secret}` },
     signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   });
-  if (response.status === 404) return null; // Older, receive-only Worker
+  if (response.status === 404) return null;
   if (!response.ok) throw new Error("Check mail settings on the Worker.");
   const config: MailConfig = await response.json();
   return config.senders.length ? config : null;
@@ -150,18 +151,21 @@ export async function sentPage(
   cursor: string | null,
   signal: AbortSignal,
   page = 1,
+  from?: string,
 ): Promise<SentPage> {
-  const query = cursor
-    ? `?cursor=${encodeURIComponent(cursor)}`
-    : page > 1 ? `?page=${page}` : "";
-  const res = await fetch(`${baseUrl}/api/sent${query}`, {
+  const params = new URLSearchParams();
+  if (cursor) params.set("cursor", cursor);
+  else if (page > 1) params.set("page", String(page));
+  if (from) params.set("from", from);
+  const query = params.toString();
+  const res = await fetch(`${baseUrl}/api/sent${query ? `?${query}` : ""}`, {
     headers: { Authorization: `Bearer ${secret}` },
     signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
   });
   if (res.status === 403 || res.status === 404) {
-    throw new Error("Sent history is not available on this Worker. Upgrade the Worker and apply its migrations.");
+    throw new Error(getMessages().errors.sentUnavailable);
   }
-  if (!res.ok) throw new Error("Couldn’t load sent messages.");
+  if (!res.ok) throw new Error(getMessages().errors.sentLoadFailed);
   return res.json();
 }
 
@@ -170,20 +174,21 @@ export async function sentDetail(
   secret: string,
   id: string,
   signal: AbortSignal,
-): Promise<OutgoingMessage> {
+): Promise<SentDetail> {
   const res = await request(
     baseUrl,
     secret,
     `/api/sent/${encodeURIComponent(id)}`,
     { signal },
   );
-  return (await res.json()).message;
+  return res.json();
 }
 
 async function settingsError(response: Response): Promise<string> {
   if (response.status === 401) return "Unauthorized";
+  const { errors } = getMessages();
   if (response.status === 404) {
-    return "Outbound settings API not found. Deploy the latest Worker first.";
+    return errors.settingsNotFound;
   }
   try {
     const data = (await response.json()) as { error?: unknown };
@@ -191,7 +196,7 @@ async function settingsError(response: Response): Promise<string> {
   } catch {
     /* Fall through to generic status message. */
   }
-  return `The server couldn’t complete this request (${response.status}). Please try again.`;
+  return errors.serverStatus(response.status);
 }
 
 export async function getMailSettings(
@@ -223,7 +228,8 @@ export async function saveMailSettings(
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(20000),
   });
-  if (res.status === 409) throw new MailSettingsConflict(await settingsError(res));
+  if (res.status === 409)
+    throw new MailSettingsConflict(await settingsError(res));
   if (!res.ok) throw new Error(await settingsError(res));
   return res.json();
 }

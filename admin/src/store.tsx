@@ -11,9 +11,26 @@ import {
   deleteEmail,
   getEmailDetail,
 } from "./api";
-import { AppContext, type AppState } from "./context";
+import {
+  AppContext,
+  type AddMailboxResult,
+  type AppState,
+  type EmailFilters,
+  type UpdateMailboxResult,
+} from "./context";
+import { getMessages } from "./i18n";
+import {
+  loadAutoRefresh,
+  loadDefaultDomain,
+  loadMailboxes,
+  saveAutoRefresh,
+  saveDefaultDomain,
+  saveMailboxes,
+} from "./mailboxes";
+import type { SavedMailbox } from "./types";
+import { isValidBareEmail, normalizeDomain, splitEmail } from "./utils";
 
-const initialState: AppState = {
+const baseState: AppState = {
   apiBaseUrl: "",
   apiSecret: "",
   isAuthenticated: false,
@@ -25,6 +42,7 @@ const initialState: AppState = {
   hasMore: false,
   selectedEmailId: null,
   selectedEmailDetail: null,
+  filterAddress: "",
   filterToAddress: "",
   filterUnreadOnly: false,
   isLoadingList: false,
@@ -34,27 +52,38 @@ const initialState: AppState = {
   error: null,
   detailError: null,
   lastUpdated: null,
+  autoRefresh: false,
+  savedMailboxes: [],
+  defaultDomain: "",
+  discoveredAddresses: [],
 };
+
 const message = (error: unknown) =>
-  error instanceof Error
-    ? error.message
-    : "Something went wrong. Please try again.";
+  error instanceof Error ? error.message : getMessages().errors.generic;
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AppState>(() => {
     try {
-      const apiBaseUrl = localStorage.getItem("tm_api_url") || "";
+      const apiBaseUrl = (localStorage.getItem("tm_api_url") || "").replace(
+        /\/+$/,
+        "",
+      );
       const apiSecret = localStorage.getItem("tm_api_secret") || "";
+      const isAuthenticated = !!(apiBaseUrl && apiSecret);
       return {
-        ...initialState,
+        ...baseState,
         apiBaseUrl,
         apiSecret,
-        isAuthenticated: !!(apiBaseUrl && apiSecret),
+        isAuthenticated,
+        autoRefresh: loadAutoRefresh(),
+        savedMailboxes: isAuthenticated ? loadMailboxes(apiBaseUrl) : [],
+        defaultDomain: isAuthenticated ? loadDefaultDomain(apiBaseUrl) : "",
       };
     } catch {
-      return initialState;
+      return baseState;
     }
   });
+
   const [listVersion, setListVersion] = useState(0);
   const [detailVersion, setDetailVersion] = useState(0);
   const session = useRef(0);
@@ -70,6 +99,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const changedStatuses = useRef(
     new Map<string, { revision: number; isRead: boolean }>(),
   );
+
   const {
     apiBaseUrl,
     apiSecret,
@@ -77,15 +107,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     currentPage,
     pageSize,
     hasMore,
+    filterAddress,
     filterToAddress,
     filterUnreadOnly,
     selectedEmailId,
     isLoadingList,
   } = state;
+
   const update = useCallback(
     (data: Partial<AppState>) => setState((prev) => ({ ...prev, ...data })),
     [],
   );
+
   const clearError = useCallback(() => update({ error: null }), [update]);
 
   const logout = useCallback(() => {
@@ -101,8 +134,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } catch {
       /* The session still ends when storage is unavailable. */
     }
-    setState(initialState);
+    setState((prev) => ({
+      ...baseState,
+      autoRefresh: prev.autoRefresh,
+    }));
   }, []);
+
   const login = useCallback((url: string, secret: string) => {
     session.current++;
     openedEmail.current = null;
@@ -117,21 +154,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } catch {
       /* The connection remains usable for this session. */
     }
-    setState({
-      ...initialState,
+    setState((prev) => ({
+      ...baseState,
       apiBaseUrl: cleanUrl,
       apiSecret: secret,
       isAuthenticated: true,
       isLoadingList: true,
-    });
+      autoRefresh: prev.autoRefresh,
+      savedMailboxes: loadMailboxes(cleanUrl),
+      defaultDomain: loadDefaultDomain(cleanUrl),
+    }));
   }, []);
+
   const handleFailure = useCallback(
     (error: unknown) => {
       if (message(error) === "Unauthorized") {
         logout();
         update({
-          error:
-            "Your connection has expired or the API secret is incorrect. Please reconnect.",
+          error: getMessages().errors.sessionExpired,
         });
       } else update({ error: message(error) });
     },
@@ -143,20 +183,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const controller = new AbortController();
     const revision = statusRevision.current;
     const activeSession = session.current;
-    const cursor = currentPage === 1 ? null : (pageCursorsRef.current[currentPage - 1] ?? null);
+    const cursor =
+      currentPage === 1 ? null : (pageCursorsRef.current[currentPage - 1] ?? null);
     const wantTotal = currentPage === 1 && needTotalRef.current;
 
     fetchEmails(apiBaseUrl, apiSecret, {
       pageSize,
       page: currentPage,
       cursor,
-      toAddress: filterToAddress,
+      address: filterAddress || undefined,
+      toAddress: filterToAddress || undefined,
       unreadOnly: filterUnreadOnly,
       includeTotal: wantTotal,
       signal: controller.signal,
     })
       .then((data) => {
-        if (controller.signal.aborted || session.current !== activeSession) return;
+        if (controller.signal.aborted || session.current !== activeSession)
+          return;
         const reconciled = data.items.map((email) => {
           const change = changedStatuses.current.get(email.id);
           return change && change.revision > revision
@@ -180,7 +223,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setState((prev) => {
           if (visibleEmails.length === 0 && currentPage > 1 && !serverHasMore) {
             needTotalRef.current = false;
-            pageCursorsRef.current = pageCursorsRef.current.slice(0, currentPage - 1);
+            pageCursorsRef.current = pageCursorsRef.current.slice(
+              0,
+              currentPage - 1,
+            );
             return {
               ...prev,
               currentPage: currentPage - 1,
@@ -188,19 +234,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
               hasMore: false,
             };
           }
-          const observedCount = (currentPage - 1) * pageSize + visibleEmails.length;
-          // A page without COUNT cannot establish the current overall total.
-          // Keep the last known count (or the visible lower bound), but label it
-          // as an estimate rather than implying that idle polls ran a COUNT.
+          const observedCount =
+            (currentPage - 1) * pageSize + visibleEmails.length;
           const totalEmailsEstimated = typeof data.total !== "number";
           const totalEmails = totalEmailsEstimated
             ? serverHasMore
               ? Math.max(prev.totalEmails, observedCount + 1)
               : observedCount
-            : Math.max(0, data.total! - (reconciled.length - visibleEmails.length));
+            : Math.max(
+                0,
+                data.total! - (reconciled.length - visibleEmails.length),
+              );
           const current = reconciled.find(
             (email) => email.id === prev.selectedEmailId,
           );
+          // Collect unique bare envelope addresses seen during this session (capped at 50).
+          const seen = new Set(prev.discoveredAddresses);
+          for (const email of data.items) {
+            const addr = email.address?.trim().toLowerCase();
+            if (addr && isValidBareEmail(addr) && seen.size < 50) seen.add(addr);
+          }
+          const discoveredAddresses =
+            seen.size === prev.discoveredAddresses.length
+              ? prev.discoveredAddresses
+              : Array.from(seen);
+
           return {
             ...prev,
             emails: visibleEmails,
@@ -209,6 +267,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             hasMore: serverHasMore,
             isLoadingList: false,
             lastUpdated: new Date(),
+            discoveredAddresses,
             selectedEmailDetail:
               current && prev.selectedEmailDetail
                 ? { ...prev.selectedEmailDetail, isRead: current.isRead }
@@ -217,7 +276,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       })
       .catch((error) => {
-        if (controller.signal.aborted || session.current !== activeSession) return;
+        if (controller.signal.aborted || session.current !== activeSession)
+          return;
         update({ isLoadingList: false });
         handleFailure(error);
       });
@@ -227,6 +287,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     apiSecret,
     currentPage,
     pageSize,
+    filterAddress,
     filterToAddress,
     filterUnreadOnly,
     isAuthenticated,
@@ -295,9 +356,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const pollNewEmails = useCallback(() => {
     if (!isAuthenticated || isLoadingList || currentPage !== 1) return;
-    // Refresh a bounded, indexed first page rather than using the newest
-    // message as a time watermark. Legacy sender dates can be in the future,
-    // and two different arrivals can share the same millisecond.
     needTotalRef.current = false;
     update({ isLoadingList: true });
     setListVersion((version) => version + 1);
@@ -339,28 +397,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [currentPage, isLoadingList]);
 
   const setFilters = useCallback(
-    (address: string, unread: boolean) => {
-      if (address === filterToAddress && unread === filterUnreadOnly) return;
+    (next: EmailFilters) => {
+      const address = (next.address ?? filterAddress).trim().toLowerCase();
+      const toAddress = (next.toAddress ?? filterToAddress).trim();
+      const unreadOnly = next.unreadOnly ?? filterUnreadOnly;
+      if (
+        address === filterAddress &&
+        toAddress === filterToAddress &&
+        unreadOnly === filterUnreadOnly
+      ) {
+        return;
+      }
       needTotalRef.current = true;
       pageCursorsRef.current = [null];
       nextCursorRef.current = null;
       openedEmail.current = null;
-      setState((prev) =>
-        address === prev.filterToAddress && unread === prev.filterUnreadOnly
-          ? prev
-          : {
-              ...prev,
-              filterToAddress: address,
-              filterUnreadOnly: unread,
-              currentPage: 1,
-              hasMore: false,
-              selectedEmailId: null,
-              selectedEmailDetail: null,
-              isLoadingList: true,
-            },
-      );
+      setState((prev) => {
+        if (
+          address === prev.filterAddress &&
+          toAddress === prev.filterToAddress &&
+          unreadOnly === prev.filterUnreadOnly
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          filterAddress: address,
+          filterToAddress: toAddress,
+          filterUnreadOnly: unreadOnly,
+          currentPage: 1,
+          hasMore: false,
+          selectedEmailId: null,
+          selectedEmailDetail: null,
+          isLoadingList: true,
+        };
+      });
     },
-    [filterToAddress, filterUnreadOnly],
+    [filterAddress, filterToAddress, filterUnreadOnly],
   );
 
   const markAsRead = useCallback(
@@ -437,7 +510,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const markOpenedEmailRead = useCallback(
     (id: string, isRead: boolean) => {
-      // Exactly once per opening: a manual switch back to unread stays unread.
       if (openedEmail.current === id) return;
       openedEmail.current = id;
       if (!isRead) void markAsRead(id, true);
@@ -485,6 +557,109 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [apiBaseUrl, apiSecret, update, handleFailure],
   );
 
+  const setAutoRefresh = useCallback((enabled: boolean) => {
+    saveAutoRefresh(enabled);
+    setState((prev) => ({ ...prev, autoRefresh: enabled }));
+  }, []);
+
+  const setDefaultDomain = useCallback(
+    (domain: string) => {
+      const normalized = normalizeDomain(domain);
+      saveDefaultDomain(apiBaseUrl, normalized);
+      setState((prev) => ({ ...prev, defaultDomain: normalized }));
+    },
+    [apiBaseUrl],
+  );
+
+  const addMailbox = useCallback(
+    (rawAddress: string, label?: string): AddMailboxResult => {
+      const address = rawAddress.trim().toLowerCase();
+      if (!isValidBareEmail(address)) {
+        return {
+          ok: false,
+          error: getMessages().errors.invalidMailboxEmail,
+        };
+      }
+      const existing = state.savedMailboxes.find(
+        (item) => item.address === address,
+      );
+      if (existing) {
+        return { ok: true, mailbox: existing, existed: true };
+      }
+      const cleanLabel = label?.trim().slice(0, 64) || undefined;
+      const mailbox: SavedMailbox = {
+        id: crypto.randomUUID(),
+        address,
+        label: cleanLabel,
+        createdAt: new Date().toISOString(),
+      };
+      const next = [...state.savedMailboxes, mailbox];
+      saveMailboxes(apiBaseUrl, next);
+      const { domain } = splitEmail(address);
+      const nextDomain =
+        state.defaultDomain || (domain ? normalizeDomain(domain) : "");
+      if (!state.defaultDomain && nextDomain) {
+        saveDefaultDomain(apiBaseUrl, nextDomain);
+      }
+      setState((prev) => ({
+        ...prev,
+        savedMailboxes: next,
+        defaultDomain: prev.defaultDomain || nextDomain,
+      }));
+      return { ok: true, mailbox, existed: false };
+    },
+    [apiBaseUrl, state.savedMailboxes, state.defaultDomain],
+  );
+
+  const updateMailbox = useCallback(
+    (
+      id: string,
+      patch: { label?: string; address?: string },
+    ): UpdateMailboxResult => {
+      const target = state.savedMailboxes.find((item) => item.id === id);
+      if (!target)
+        return { ok: false, error: getMessages().errors.mailboxNotFound };
+      const nextAddress =
+        patch.address !== undefined
+          ? patch.address.trim().toLowerCase()
+          : target.address;
+      if (!isValidBareEmail(nextAddress)) {
+        return { ok: false, error: getMessages().rail.invalidEmailError };
+      }
+      if (
+        state.savedMailboxes.some(
+          (item) => item.id !== id && item.address === nextAddress,
+        )
+      ) {
+        return { ok: false, error: getMessages().errors.duplicateMailbox };
+      }
+      const nextLabel =
+        patch.label !== undefined
+          ? patch.label.trim().slice(0, 64) || undefined
+          : target.label;
+      const next = state.savedMailboxes.map((item) =>
+        item.id === id
+          ? { ...item, address: nextAddress, label: nextLabel }
+          : item,
+      );
+      saveMailboxes(apiBaseUrl, next);
+      setState((prev) => ({ ...prev, savedMailboxes: next }));
+      return { ok: true };
+    },
+    [apiBaseUrl, state.savedMailboxes],
+  );
+
+  const removeMailbox = useCallback(
+    (id: string) => {
+      setState((prev) => {
+        const next = prev.savedMailboxes.filter((item) => item.id !== id);
+        saveMailboxes(prev.apiBaseUrl, next);
+        return { ...prev, savedMailboxes: next };
+      });
+    },
+    [],
+  );
+
   return (
     <AppContext.Provider
       value={{
@@ -502,6 +677,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         markOpenedEmailRead,
         removeEmail,
         clearError,
+        setAutoRefresh,
+        addMailbox,
+        updateMailbox,
+        removeMailbox,
+        setDefaultDomain,
       }}
     >
       {children}

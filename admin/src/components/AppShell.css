@@ -1,0 +1,162 @@
+.app-shell {
+  height: 100dvh;
+  min-height: 460px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--canvas);
+}
+
+.workspace-topbar {
+  height: 52px;
+  flex-shrink: 0;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  z-index: 20;
+}
+
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.topbar-brand-btn {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 6px;
+  padding: 2px 4px 2px 0;
+}
+
+.mobile-menu-btn {
+  display: none;
+}
+
+.topbar-nav {
+  display: inline-flex;
+  align-items: stretch;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--surface-hover);
+  border: 1px solid var(--line);
+  gap: 2px;
+}
+
+.topbar-nav > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 12px;
+  border-radius: 5px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+
+.topbar-nav > button:hover:not(.active) {
+  color: var(--ink);
+}
+
+.topbar-nav > button.active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.08);
+}
+
+:root[data-theme="dark"] .topbar-nav > button.active {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.topbar-host {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 210px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: var(--text-sm);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topbar-host:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.topbar-compose {
+  min-height: 34px;
+  padding: 0 12px;
+}
+
+.workspace-error-bar {
+  flex-shrink: 0;
+  padding: 8px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.workspace-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+@media (max-width: 959px) {
+  .mobile-menu-btn {
+    display: inline-flex;
+  }
+  .topbar-host {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .workspace-topbar {
+    padding: 0 10px;
+    gap: 8px;
+  }
+  .topbar-left {
+    gap: 8px;
+  }
+  .topbar-brand-btn .brand-light {
+    display: none;
+  }
+  .topbar-nav > button {
+    padding: 0 9px;
+  }
+  .topbar-compose-label {
+    display: none;
+  }
+  .topbar-compose {
+    padding: 0 9px;
+    min-height: 34px;
+  }
+}
+
+@media (max-width: 400px) {
+  .topbar-brand-btn > .brand > span:last-child {
+    display: none;
+  }
+}
