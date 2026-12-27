@@ -1,0 +1,162 @@
+.compose-pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.compose-context-strip {
+  flex-shrink: 0;
+  padding: 9px 24px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-subtle);
+  font-size: var(--text-sm);
+  color: var(--secondary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.compose-form {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.compose-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.compose-fieldset {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.compose-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.compose-row > label {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.compose-row input,
+.compose-row select {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border-color: var(--line);
+  background: var(--surface-subtle);
+}
+
+.compose-row input:focus,
+.compose-row select:focus {
+  background: var(--surface);
+  border-color: var(--accent-text);
+}
+
+.compose-allowed-note {
+  padding: 7px 24px;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.compose-body-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.compose-body-header label {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.compose-textarea {
+  flex: 1;
+  min-height: 240px;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  padding: 18px 24px;
+  resize: none;
+  outline: none;
+  font-size: var(--text-base);
+  line-height: 1.65;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.compose-textarea.is-html {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.compose-textarea:focus-visible {
+  outline: none;
+}
+
+.compose-error-wrap {
+  padding: 10px 24px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.compose-footer {
+  flex-shrink: 0;
+  padding: 12px 24px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 767px) {
+  .compose-context-strip,
+  .compose-row,
+  .compose-allowed-note,
+  .compose-body-header,
+  .compose-textarea,
+  .compose-error-wrap,
+  .compose-footer {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .compose-row {
+    grid-template-columns: 60px minmax(0, 1fr);
+    gap: 8px;
+  }
+  .compose-row input,
+  .compose-row select {
+    font-size: 16px;
+  }
+}

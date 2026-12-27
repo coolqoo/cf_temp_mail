@@ -1,15 +1,20 @@
 import { useSyncExternalStore } from "react";
+
 export type Theme = "light" | "dark";
+
 const storageKey = "tm_theme";
 const eventName = "temp-mail-theme-change";
+
 const snapshot = (): Theme =>
   document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+
 function applyTheme(theme: Theme) {
   document.documentElement.dataset.theme = theme;
   document
     .querySelector('meta[name="theme-color"]')
-    ?.setAttribute("content", theme === "dark" ? "#0d1422" : "#f4f6fa");
+    ?.setAttribute("content", theme === "dark" ? "#0f141c" : "#f5f6f8");
 }
+
 function preferredTheme(): Theme {
   try {
     const stored = localStorage.getItem(storageKey);
@@ -19,6 +24,7 @@ function preferredTheme(): Theme {
   }
   return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
+
 function subscribe(callback: () => void) {
   const media = matchMedia("(prefers-color-scheme: dark)");
   const sync = () => {
@@ -37,10 +43,11 @@ function subscribe(callback: () => void) {
     media.removeEventListener("change", sync);
   };
 }
+
 export function useTheme() {
   const theme = useSyncExternalStore(subscribe, snapshot);
-  const toggleTheme = () => {
-    const next = theme === "dark" ? "light" : "dark";
+
+  const setTheme = (next: Theme) => {
     try {
       localStorage.setItem(storageKey, next);
     } catch {
@@ -49,5 +56,8 @@ export function useTheme() {
     applyTheme(next);
     window.dispatchEvent(new Event(eventName));
   };
-  return { theme, toggleTheme };
+
+  const toggleTheme = () => setTheme(theme === "dark" ? "light" : "dark");
+
+  return { theme, setTheme, toggleTheme };
 }

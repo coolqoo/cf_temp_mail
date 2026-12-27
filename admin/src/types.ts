@@ -46,6 +46,15 @@ export interface SentItem {
   subject: string;
 }
 
+export interface SentDetail {
+  id: string;
+  status: SentItem["status"];
+  providerId: string | null;
+  messageId: string | null;
+  createdAt: string;
+  message: OutgoingMessage;
+}
+
 export interface SentPage {
   items: SentItem[];
   page: number | null;
@@ -101,3 +110,19 @@ export interface MailSettingsPayload {
   providers: Record<string, MailProviderInput>;
   routes: Record<string, string>;
 }
+
+export interface SavedMailbox {
+  id: string;
+  address: string;
+  label?: string;
+  createdAt: string;
+}
+
+export type TopSection = "mail" | "admin";
+export type AdminTab = "outbound" | "mailboxes" | "connection";
+
+export type MailScope =
+  | { kind: "all" }
+  | { kind: "unread" }
+  | { kind: "sent" }
+  | { kind: "mailbox"; address: string; subview: "inbox" | "unread" | "sent" };

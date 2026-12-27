@@ -1,8 +1,8 @@
 import { useAppContext } from "./context";
+import AppShell from "./components/AppShell";
 import AuthGate from "./components/AuthGate";
-import InboxShell from "./components/InboxShell";
-import "./App.css";
+
 export default function MainApp() {
   const { isAuthenticated } = useAppContext();
-  return isAuthenticated ? <InboxShell /> : <AuthGate />;
+  return isAuthenticated ? <AppShell /> : <AuthGate />;
 }

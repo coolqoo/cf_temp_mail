@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
+
 const paths = {
-  compose: "M14 5 19 10M4 20l5-1L21 7l-5-5L4 14l-1 7z",
+  compose: "M12 20h9M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5Z",
   plus: "M12 5v14M5 12h14",
   send: "M21 3 3 10l8 3 3 8 7-18ZM11 13 21 3",
   reply: "M10 6 3 12l7 6v-4c5 0 8 1 11 5-1-7-4-10-11-10V6Z",
@@ -19,9 +20,12 @@ const paths = {
   filter: "M4 7h9m4 0h3M4 17h3m4 0h9M17 4v6M7 14v6",
   copy: "M9 8h11v13H9zM15 8V3H4v13h5",
   check: "m5 12 4 4L19 6",
+  checkCircle: "M22 11.08V12a10 10 0 1 1-5.93-9.14M22 4 12 14.01l-3-3",
   trash: "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
   settings:
     "M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1 1-3ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
+  sliders:
+    "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
   logout: "M9 4H4v16h5m5-13 5 5-5 5m-5-5h10",
   globe:
     "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18",
@@ -31,12 +35,25 @@ const paths = {
   text: "M4 5h16M12 5v15M8 20h8",
   external: "M14 3h7v7m0-7L10 14M10 3H3v18h18v-7",
   info: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 11v6m0-10v.1",
+  alert: "M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0ZM12 9v4M12 17h.01",
   eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
+  menu: "M3 6h18M3 12h18M3 18h18",
+  pin: "M12 17v5M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z",
+  shuffle:
+    "M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5",
+  at: "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm0 0v1.5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-5.5 8.28",
+  edit: "M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5Z",
+  folder:
+    "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2Z",
+  languages:
+    "M8 2v3M2 5h12M5 8l6 6M4 14l6-6 2-3M22 22l-5-10-5 10M14 18h6",
 } as const;
+
 export type IconName = keyof typeof paths;
+
 export default function Icon({
   name,
-  size = 20,
+  size = 18,
   className,
   style,
 }: {
@@ -52,7 +69,7 @@ export default function Icon({
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.65"
+      strokeWidth="1.7"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -63,17 +80,17 @@ export default function Icon({
     </svg>
   );
 }
-export function Brand({ small = false }: { small?: boolean }) {
+
+export function Brand() {
   return (
-    <div className={`brand ${small ? "brand-small" : ""}`}>
-      <span className="brand-mark">
-        <Icon name="mail" size={22} />
-        <span />
+    <span className="brand">
+      <span className="brand-mark" aria-hidden="true">
+        <Icon name="mail" size={16} />
       </span>
       <span>
         temp<span className="brand-light">mail</span>
         <span className="brand-period">.</span>
       </span>
-    </div>
+    </span>
   );
 }

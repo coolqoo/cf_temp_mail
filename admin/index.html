@@ -7,25 +7,41 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#f4f6fa" />
+    <meta name="theme-color" content="#f5f6f8" />
     <meta
       name="description"
-      content="Your private workspace for temporary mail."
+      content="Private temporary mail workspace and administration console."
     />
-    <title>Temp Mail — Your private inbox</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <title>Temp Mail</title>
     <script>
       (() => {
-        let theme;
+        let theme, lang;
         try {
           theme = localStorage.getItem("tm_theme");
+          lang = localStorage.getItem("tm_lang");
         } catch {}
         if (theme !== "light" && theme !== "dark")
           theme = matchMedia("(prefers-color-scheme: dark)").matches
             ? "dark"
             : "light";
         document.documentElement.dataset.theme = theme;
-        document.querySelector('meta[name="theme-color"]').content =
-          theme === "dark" ? "#0d1422" : "#f4f6fa";
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.content = theme === "dark" ? "#0f141c" : "#f5f6f8";
+
+        if (lang !== "zh" && lang !== "en") {
+          const nav =
+            (navigator.languages && navigator.languages[0]) ||
+            navigator.language ||
+            "en";
+          lang = nav.toLowerCase().startsWith("zh") ? "zh" : "en";
+        }
+        document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
       })();
     </script>
   </head>

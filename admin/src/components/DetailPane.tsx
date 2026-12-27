@@ -1,26 +1,29 @@
 import { useEffect, useRef, useState } from "react";
 import { useAppContext } from "../context";
-import type { Email } from "../types";
+import { useI18n } from "../i18n";
 import { useTheme } from "../theme";
+import type { Email } from "../types";
 import {
   emailDocument,
-  senderName,
+  fullDate,
+  isValidBareEmail,
+  safeLink,
   senderAddress,
   senderColor,
-  fullDate,
-  safeLink,
+  senderName,
 } from "../utils";
-import Icon from "./Icon";
 import CopyButton from "./CopyButton";
-import Modal from "./Modal";
+import Icon from "./Icon";
 import "./DetailPane.css";
 
 export default function DetailPane({
   onBack,
   onReply,
+  onCompose,
 }: {
   onBack: () => void;
   onReply?: (email: Email) => void;
+  onCompose?: () => void;
 }) {
   const {
     selectedEmailDetail,
@@ -29,31 +32,43 @@ export default function DetailPane({
     detailError,
     refreshDetail,
   } = useAppContext();
-  const headingRef = useRef<HTMLDivElement>(null);
+  const { t } = useI18n();
+
+  const anchorRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
-    if (selectedEmailId && window.matchMedia("(max-width: 899px)").matches)
-      headingRef.current?.focus();
+    if (selectedEmailId && window.matchMedia("(max-width: 767px)").matches) {
+      anchorRef.current?.focus();
+    }
   }, [selectedEmailId]);
+
   return (
-    <section className="detail-pane" aria-label="Message reader">
+    <section className="detail-pane" aria-label={t.detail.regionLabel}>
       <div
         className="reader-focus-anchor"
         tabIndex={-1}
-        ref={headingRef}
-        aria-label="Message reader"
+        ref={anchorRef}
+        aria-label={t.detail.regionLabel}
       />
       {isLoadingDetail ? (
         <>
           <div className="detail-toolbar">
-            <button className="button mobile-back" onClick={onBack}>
-              <Icon name="back" size={17} /> Inbox
+            <button
+              type="button"
+              className="button ghost compact mobile-back-btn"
+              onClick={onBack}
+            >
+              <Icon name="back" size={16} />
+              {t.common.back}
             </button>
-            <span className="toolbar-label">Loading message…</span>
+            <span className="detail-toolbar-label">
+              {t.detail.loadingMessage}
+            </span>
           </div>
           <div
             className="detail-loading"
             role="status"
-            aria-label="Loading message"
+            aria-label={t.detail.loadingMessage}
           >
             <div className="skeleton line" />
             <div className="skeleton line long" />
@@ -72,35 +87,45 @@ export default function DetailPane({
       ) : (
         <>
           <div className="detail-toolbar">
-            <button className="button mobile-back" onClick={onBack}>
-              <Icon name="back" size={17} /> Inbox
+            <button
+              type="button"
+              className="button ghost compact mobile-back-btn"
+              onClick={onBack}
+            >
+              <Icon name="back" size={16} />
+              {t.common.back}
             </button>
-            <span className="toolbar-label">YOUR READING SPACE</span>
-            <Icon name="mail" size={16} />
+            <span className="detail-toolbar-label">{t.detail.readingPane}</span>
           </div>
           <div className="reader-empty">
-            <div className="reader-empty-art">
-              <span />
-              <span />
-              <div>
-                <Icon name={detailError ? "info" : "mail"} size={35} />
-              </div>
+            <div className="reader-empty-icon">
+              <Icon name={detailError ? "alert" : "mail"} size={22} />
             </div>
-            <span className="section-kicker">
-              {detailError ? "LET’S TRY THAT AGAIN" : "MESSAGE READER"}
-            </span>
-            <h2>{detailError ? "Message unavailable" : "Select a message"}</h2>
-            <p>
-              {detailError || "Open an email from your inbox to read it here."}
-            </p>
-            {detailError && (
-              <button className="button" onClick={refreshDetail}>
-                <Icon name="refresh" size={16} /> Try again
+            <h2>
+              {detailError ? t.detail.messageUnavailable : t.detail.selectToRead}
+            </h2>
+            <p>{detailError || t.detail.selectToReadDesc}</p>
+            {detailError ? (
+              <button
+                type="button"
+                className="button"
+                onClick={refreshDetail}
+              >
+                <Icon name="refresh" size={15} />
+                {t.common.retry}
               </button>
+            ) : (
+              onCompose && (
+                <button
+                  type="button"
+                  className="button"
+                  onClick={onCompose}
+                >
+                  <Icon name="compose" size={15} />
+                  {t.detail.writeMessage}
+                </button>
+              )
             )}
-            <span className="reader-empty-footer">
-              <Icon name="shield" size={14} /> Your mail stays yours.
-            </span>
           </div>
         </>
       )}
@@ -114,8 +139,8 @@ function MessageContent({
   onReply,
 }: {
   email: Email;
-  onReply?: (email: Email) => void;
   onBack: () => void;
+  onReply?: (email: Email) => void;
 }) {
   const {
     emails,
@@ -125,13 +150,18 @@ function MessageContent({
     removeEmail,
     isMutating,
     updatingReadIds,
+    savedMailboxes,
+    addMailbox,
   } = useAppContext();
   const { theme } = useTheme();
+  const { locale, t } = useI18n();
   const updatingRead = updatingReadIds.includes(email.id);
+
   useEffect(() => {
     const markVisible = () => {
-      if (document.visibilityState === "visible")
+      if (document.visibilityState === "visible") {
         markOpenedEmailRead(email.id, email.isRead);
+      }
     };
     const frame = requestAnimationFrame(markVisible);
     document.addEventListener("visibilitychange", markVisible);
@@ -140,16 +170,26 @@ function MessageContent({
       document.removeEventListener("visibilitychange", markVisible);
     };
   }, [email.id, email.isRead, markOpenedEmailRead]);
+
   const [mode, setMode] = useState<"html" | "text">(
     email.htmlBody ? "html" : "text",
   );
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteError, setDeleteError] = useState("");
-  const index = emails.findIndex((item) => item.id === email.id);
-  const nextEmail = index < 0 ? emails[0] : emails[index + 1];
-  const name = senderName(email.sender);
-  const verificationLink = safeLink(email.verificationLink);
   const tabsRef = useRef<HTMLDivElement>(null);
+
+  const index = emails.findIndex((item) => item.id === email.id);
+  const prevEmail = index > 0 ? emails[index - 1] : undefined;
+  const nextEmail = index >= 0 ? emails[index + 1] : emails[0];
+  const name = senderName(email.sender, t.common.unknownSender);
+  const addr = senderAddress(email.sender);
+  const verificationLink = safeLink(email.verificationLink);
+
+  const envelopeAddress = email.address?.trim().toLowerCase() ?? "";
+  const canPinEnvelope =
+    isValidBareEmail(envelopeAddress) &&
+    !savedMailboxes.some((mb) => mb.address === envelopeAddress);
+
   const chooseTab = (event: React.KeyboardEvent) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
@@ -170,39 +210,44 @@ function MessageContent({
       ?.querySelector<HTMLButtonElement>(`[data-mode="${next}"]`)
       ?.focus();
   };
+
   return (
     <>
       <div className="detail-toolbar">
-        <button className="button mobile-back" onClick={onBack}>
-          <Icon name="back" size={17} /> Inbox
-        </button>
-        <span className="message-position">
-          {index >= 0 ? (
-            <>
-              MESSAGE <span>{String(index + 1).padStart(2, "0")}</span>
-              <span className="position-divider">/</span>
-              {String(emails.length).padStart(2, "0")}
-            </>
-          ) : (
-            "OPEN MESSAGE"
-          )}
-        </span>
+        <div className="detail-toolbar-left">
+          <button
+            type="button"
+            className="button ghost compact mobile-back-btn"
+            onClick={onBack}
+          >
+            <Icon name="back" size={16} />
+            {t.common.back}
+          </button>
+          <span className="detail-toolbar-label tabular">
+            {index >= 0
+              ? t.detail.messageOf(index + 1, emails.length)
+              : t.detail.openMessage}
+          </span>
+        </div>
         <div className="detail-toolbar-actions">
           {onReply && (
             <button
-              className="text-button reply-button"
+              type="button"
+              className="button compact"
               onClick={() => onReply(email)}
               disabled={isMutating}
             >
-              <Icon name="reply" size={16} /> Reply
+              <Icon name="reply" size={14} />
+              {t.detail.reply}
             </button>
           )}
           <button
+            type="button"
             className="icon-button"
-            aria-label="Previous message"
-            title="Previous message"
-            disabled={index <= 0 || isMutating}
-            onClick={() => selectEmail(emails[index - 1].id)}
+            aria-label={t.detail.prevMessage}
+            title={t.detail.prevMessage}
+            disabled={!prevEmail || isMutating}
+            onClick={() => prevEmail && selectEmail(prevEmail.id)}
           >
             <Icon
               name="chevron"
@@ -211,161 +256,219 @@ function MessageContent({
             />
           </button>
           <button
+            type="button"
             className="icon-button"
-            aria-label="Next message"
-            title="Next message"
+            aria-label={t.detail.nextMessage}
+            title={t.detail.nextMessage}
             disabled={!nextEmail || isMutating}
             onClick={() => nextEmail && selectEmail(nextEmail.id)}
           >
             <Icon name="chevron" size={16} />
           </button>
-          <span className="toolbar-divider" />
+          <span className="toolbar-sep" aria-hidden="true" />
           <button
-            className="icon-button delete-button"
-            aria-label="Delete message"
-            title="Delete message"
+            type="button"
+            className="icon-button danger-hover"
+            aria-label={t.detail.deleteMessage}
+            title={t.detail.deleteMessage}
+            disabled={isMutating || updatingRead}
             onClick={() => {
               setDeleteError("");
-              setConfirmDelete(true);
+              setConfirmDelete((prev) => !prev);
             }}
-            disabled={isMutating || updatingRead}
           >
-            <Icon name="trash" size={17} />
+            <Icon name="trash" size={16} />
           </button>
         </div>
       </div>
-      <div className="message-content-scroll">
-        <div className="message-heading">
-          <div className="message-eyebrow">
-            <span className={`read-badge ${!email.isRead ? "is-unread" : ""}`}>
-              <span />
-              {email.isRead ? "Read" : "Unread"}
-            </span>
-            <span className="received-label">RECEIVED MESSAGE</span>
+
+      {confirmDelete && (
+        <div
+          className="inline-confirm-bar"
+          role="alertdialog"
+          aria-label={t.detail.deleteConfirmAria}
+        >
+          <div className="inline-confirm-text">
+            <Icon name="alert" size={16} />
+            <span>{deleteError || t.detail.deleteConfirmText}</span>
           </div>
-          <h2>{email.subject || "(no subject)"}</h2>
-          <div className="sender-detail">
+          <div className="inline-confirm-actions">
+            <button
+              type="button"
+              className="button compact"
+              disabled={isMutating}
+              autoFocus
+              onClick={() => {
+                setConfirmDelete(false);
+                setDeleteError("");
+              }}
+            >
+              {t.common.cancel}
+            </button>
+            <button
+              type="button"
+              className="button danger compact"
+              disabled={isMutating}
+              onClick={async () => {
+                const ok = await removeEmail(email.id);
+                if (ok) setConfirmDelete(false);
+                else setDeleteError(t.detail.deleteError);
+              }}
+            >
+              {isMutating ? t.common.deleting : t.common.delete}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="detail-scroll">
+        <header className="message-header">
+          <div className="message-subject-row">
+            <h2>{email.subject || t.common.noSubject}</h2>
+          </div>
+
+          <div className="message-sender-row">
             <span
-              className={`sender-avatar sender-avatar-large ${senderColor(email.sender)}`}
+              className={`sender-avatar large ${senderColor(email.sender)}`}
+              aria-hidden="true"
             >
               {name.slice(0, 1).toUpperCase()}
             </span>
-            <div className="sender-detail-text">
+            <div className="message-sender-info">
               <strong>{name}</strong>
-              <span>{senderAddress(email.sender)}</span>
+              <span>{addr}</span>
             </div>
-            <CopyButton
-              value={senderAddress(email.sender)}
-              label="Copy sender address"
-            />
+            <CopyButton value={addr} label={t.detail.copySender} />
           </div>
-          <div className="message-metadata">
-            <div>
-              <span>To</span>
-              <span className="recipient-address">
+
+          <div className="message-meta-list">
+            <div className="message-meta-item">
+              <span className="message-meta-label">{t.detail.to}</span>
+              <span className="message-meta-value">
                 {email.toAddress || email.address}
               </span>
               <CopyButton
                 value={email.toAddress || email.address}
-                label="Copy recipient address"
+                label={t.detail.copyRecipient}
               />
+              {canPinEnvelope && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => addMailbox(envelopeAddress)}
+                >
+                  <Icon name="pin" size={13} />
+                  {t.detail.pinMailbox}
+                </button>
+              )}
             </div>
-            <div>
-              <span>Date</span>
-              <time dateTime={email.receivedAt}>
-                {fullDate(email.receivedAt)}
+            <div className="message-meta-item">
+              <span className="message-meta-label">{t.detail.date}</span>
+              <time
+                className="message-meta-value tabular"
+                dateTime={email.receivedAt}
+              >
+                {fullDate(email.receivedAt, locale, t.common.unknownDate)}
               </time>
             </div>
           </div>
-        </div>
+        </header>
+
         {(email.verificationCode || verificationLink) && (
-          <div className="verification-card">
-            <span className="verification-icon">
-              <Icon name="key" size={21} />
-            </span>
-            <div>
-              <span className="section-kicker">
+          <div className="verification-callout">
+            <div className="verification-callout-body">
+              <span className="verification-callout-label">
                 {email.verificationCode
-                  ? "VERIFICATION CODE"
-                  : "VERIFICATION LINK"}
+                  ? t.detail.verificationCode
+                  : t.detail.verificationLink}
               </span>
               {email.verificationCode && (
-                <strong>{email.verificationCode}</strong>
+                <span className="verification-code-value mono">
+                  {email.verificationCode}
+                </span>
               )}
               {verificationLink && (
                 <a
                   href={verificationLink}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="verification-link"
+                  className="verification-link-row"
                 >
-                  Open verification link <Icon name="external" size={13} />
+                  {t.detail.openVerificationLink}
+                  <Icon name="external" size={13} />
                 </a>
               )}
             </div>
             {email.verificationCode && (
               <CopyButton
                 value={email.verificationCode}
-                label="Copy code"
+                label={t.detail.copyCode}
                 showLabel
               />
             )}
           </div>
         )}
-        <div className="message-view-controls">
+
+        <div className="message-view-bar">
           <div
-            className="content-tabs"
+            className="segmented-control"
             role="tablist"
-            aria-label="Message format"
+            aria-label={t.detail.formatLabel}
             ref={tabsRef}
             onKeyDown={chooseTab}
           >
             <button
               id="html-tab"
+              type="button"
               role="tab"
               aria-selected={mode === "html"}
-              aria-controls="message-body"
+              aria-controls="message-body-panel"
               tabIndex={mode === "html" ? 0 : -1}
               data-mode="html"
               disabled={!email.htmlBody}
               className={mode === "html" ? "active" : ""}
               onClick={() => setMode("html")}
             >
-              <Icon name="code" size={14} /> HTML
+              <Icon name="code" size={14} />
+              {t.detail.html}
             </button>
             <button
               id="text-tab"
+              type="button"
               role="tab"
               aria-selected={mode === "text"}
-              aria-controls="message-body"
+              aria-controls="message-body-panel"
               tabIndex={mode === "text" ? 0 : -1}
               data-mode="text"
               className={mode === "text" ? "active" : ""}
               onClick={() => setMode("text")}
             >
-              <Icon name="text" size={14} /> Plain text
+              <Icon name="text" size={14} />
+              {t.detail.plainText}
             </button>
           </div>
+
           <button
-            className="read-status-switch"
+            type="button"
+            className="switch-control"
             role="switch"
-            aria-label="Message read"
+            aria-label={t.detail.readSwitchAria}
             aria-checked={email.isRead}
             aria-busy={updatingRead}
-            title={email.isRead ? "Mark as unread" : "Mark as read"}
             disabled={isMutating || updatingRead}
             onClick={() => markAsRead(email.id, !email.isRead)}
           >
             {updatingRead && <Icon name="refresh" size={13} className="spin" />}
-            <span>{email.isRead ? "Read" : "Unread"}</span>
+            <span>{email.isRead ? t.detail.read : t.detail.unread}</span>
             <span className="switch-track" aria-hidden="true">
               <span />
             </span>
           </button>
         </div>
+
         <div
-          className={`message-body ${mode === "html" ? "html-body" : ""}`}
-          id="message-body"
+          className={`message-body-wrap${mode === "html" && email.htmlBody ? " is-html" : ""}`}
+          id="message-body-panel"
           role="tabpanel"
           aria-labelledby={`${mode}-tab`}
           tabIndex={0}
@@ -376,77 +479,32 @@ function MessageContent({
               srcDoc={emailDocument(email.htmlBody, theme === "dark")}
               sandbox=""
               referrerPolicy="no-referrer"
-              title="Email HTML content"
+              title={t.detail.iframeTitle}
             />
           ) : (
-            <div className="text-viewer">
-              {email.textBody ||
-                "This message has no plain text version. Switch to HTML to read its contents."}
-            </div>
+            <pre className="text-viewer">
+              {email.textBody || t.detail.noPlainText}
+            </pre>
           )}
         </div>
-        <div className="message-footer">
-          <Icon name="shield" size={13} />
-          <span>
-            {mode === "html"
-              ? "Safe view · external images and scripts are blocked"
-              : "Original message · plain text"}
+
+        <footer className="message-footer">
+          <span className="message-footer-note">
+            <Icon name="shield" size={13} />
+            <span>
+              {mode === "html"
+                ? t.detail.sandboxedNote
+                : t.detail.plainTextNote}
+            </span>
           </span>
-          <CopyButton value={email.id} label="Copy message ID" />
-        </div>
+          <CopyButton
+            value={email.id}
+            label={t.detail.copyId}
+            showLabel
+            compact
+          />
+        </footer>
       </div>
-      {confirmDelete && (
-        <Modal
-          title="Delete this message?"
-          onClose={() => {
-            if (!isMutating) setConfirmDelete(false);
-          }}
-        >
-          <div className="delete-modal-icon">
-            <Icon name="trash" size={25} />
-          </div>
-          <p className="modal-description">
-            This permanently removes the message from your inbox. This action
-            can’t be undone.
-          </p>
-          {deleteError && (
-            <div
-              className="inline-error"
-              role="alert"
-              style={{ marginTop: 16 }}
-            >
-              {deleteError}
-            </div>
-          )}
-          <div className="delete-message-summary">
-            <strong>{email.subject || "(no subject)"}</strong>
-            <span>{name}</span>
-          </div>
-          <div className="modal-actions">
-            <button
-              className="button"
-              onClick={() => setConfirmDelete(false)}
-              disabled={isMutating}
-              autoFocus
-            >
-              Keep message
-            </button>
-            <button
-              className="button danger"
-              onClick={async () => {
-                if (await removeEmail(email.id)) setConfirmDelete(false);
-                else
-                  setDeleteError(
-                    "Couldn’t delete this message. Please try again.",
-                  );
-              }}
-              disabled={isMutating}
-            >
-              {isMutating ? "Deleting…" : "Delete message"}
-            </button>
-          </div>
-        </Modal>
-      )}
     </>
   );
 }

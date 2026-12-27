@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getMailSettings, MailSettingsConflict, saveMailSettings } from "../api";
 import { useAppContext } from "../context";
+import { useI18n } from "../i18n";
 import type {
   MailProviderInput,
   MailSettings as MailSettingsData,
   ProviderType,
 } from "../types";
 import Icon from "./Icon";
-import Modal from "./Modal";
 
 interface ProviderRow {
   key: string;
@@ -63,23 +63,20 @@ function toProviderRows(settings: MailSettingsData): ProviderRow[] {
   });
 }
 
-function toRouteRows(settings: MailSettingsData, providers: ProviderRow[]): RouteRow[] {
+function toRouteRows(
+  settings: MailSettingsData,
+  providers: ProviderRow[],
+): RouteRow[] {
   return Object.entries(settings.routes).map(([pattern, provider], index) => ({
     key: `r-${index}-${pattern}`,
     pattern,
-    // Routes point to an immutable UI key, not a name being edited.
     provider: providers.find((row) => row.name === provider)?.key ?? "",
   }));
 }
 
-export default function MailSettings({
-  onClose,
-  onSaved,
-}: {
-  onClose: () => void;
-  onSaved: () => void;
-}) {
+export default function AdminOutbound({ onSaved }: { onSaved: () => void }) {
   const { apiBaseUrl, apiSecret } = useAppContext();
+  const { t } = useI18n();
   const nextId = useRef(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -120,17 +117,15 @@ export default function MailSettings({
         applySettings(data);
         setLoading(false);
       })
-      .catch((err) => {
+      .catch((err: unknown) => {
         if (controller.signal.aborted) return;
         setLoadError(
-          err instanceof Error
-            ? err.message
-            : "Couldn’t load outbound mail settings.",
+          err instanceof Error ? err.message : t.outbound.loadError,
         );
         setLoading(false);
       });
     return () => controller.abort();
-  }, [apiBaseUrl, apiSecret, reloadVersion]);
+  }, [apiBaseUrl, apiSecret, reloadVersion, t.outbound.loadError]);
 
   const providerOptions = providers.filter((item) => item.name.trim());
 
@@ -140,7 +135,6 @@ export default function MailSettings({
       prev.map((row) => {
         if (row.key !== key) return row;
         const next = { ...row, ...patch };
-        // Changing the provider's name or type creates a new credential slot.
         return identity(next) === identity(row)
           ? next
           : { ...next, secret: "", showSecret: false };
@@ -151,12 +145,11 @@ export default function MailSettings({
   function addProvider() {
     setSavedNotice("");
     const id = ++nextId.current;
-    const defaultName = `provider_${id}`;
     setProviders((prev) => [
       ...prev,
       {
         key: `new-p-${id}`,
-        name: defaultName,
+        name: `provider_${id}`,
         type: "smtp",
         host: "",
         port: "465",
@@ -218,7 +211,7 @@ export default function MailSettings({
       parsedLimit < 1 ||
       parsedLimit > 10000
     ) {
-      setFormError("Rate limit must be a whole number between 1 and 10000.");
+      setFormError(t.outbound.errRateLimit);
       return;
     }
 
@@ -226,17 +219,15 @@ export default function MailSettings({
     for (const row of providers) {
       const name = row.name.trim();
       if (name === "__proto__" || !/^[a-zA-Z0-9_-]{1,64}$/.test(name)) {
-        setFormError(
-          `Invalid provider name "${row.name || "(empty)"}". Use letters, digits, "-" or "_".`,
-        );
+        setFormError(t.outbound.errProviderName(row.name));
         return;
       }
       if (Object.hasOwn(providerPayload, name)) {
-        setFormError(`Duplicate provider name "${name}".`);
+        setFormError(t.outbound.errDuplicateProvider(name));
         return;
       }
       if (requiresSecret(row) && !row.secret) {
-        setFormError(`Enter a secret/password for provider "${name}".`);
+        setFormError(t.outbound.errMissingCredential(name));
         return;
       }
       if (row.type === "resend") {
@@ -246,7 +237,7 @@ export default function MailSettings({
       } else if (row.type === "smtp") {
         const port = Number(row.port);
         if (!row.host.trim()) {
-          setFormError(`Enter an SMTP host for provider "${name}".`);
+          setFormError(t.outbound.errMissingHost(name));
           return;
         }
         if (
@@ -255,13 +246,11 @@ export default function MailSettings({
           port > 65535 ||
           port === 25
         ) {
-          setFormError(
-            `SMTP port for "${name}" must be between 1 and 65535 (excluding port 25).`,
-          );
+          setFormError(t.outbound.errInvalidPort(name));
           return;
         }
         if (!row.username.trim()) {
-          setFormError(`Enter an SMTP username for provider "${name}".`);
+          setFormError(t.outbound.errMissingUsername(name));
           return;
         }
         providerPayload[name] = {
@@ -274,7 +263,7 @@ export default function MailSettings({
         };
       } else if (row.type === "custom") {
         if (!row.endpoint.trim()) {
-          setFormError(`Enter an HTTPS endpoint for provider "${name}".`);
+          setFormError(t.outbound.errMissingEndpoint(name));
           return;
         }
         providerPayload[name] = {
@@ -291,23 +280,25 @@ export default function MailSettings({
     for (const row of routes) {
       const pattern = row.pattern.trim().toLowerCase();
       if (!pattern) {
-        setFormError("Sender route pattern cannot be empty.");
+        setFormError(t.outbound.errEmptyRoute);
         return;
       }
       if (Object.hasOwn(routePayload, pattern)) {
-        setFormError(`Duplicate sender route "${pattern}".`);
+        setFormError(t.outbound.errDuplicateRoute(pattern));
         return;
       }
-      const target = providers.find((provider) => provider.key === row.provider)?.name.trim();
+      const target = providers
+        .find((provider) => provider.key === row.provider)
+        ?.name.trim();
       if (!target || !Object.hasOwn(providerPayload, target)) {
-        setFormError(`Choose a valid provider for route "${pattern}".`);
+        setFormError(t.outbound.errInvalidRouteProvider(pattern));
         return;
       }
       routePayload[pattern] = target;
     }
 
     if (enabled && Object.keys(routePayload).length === 0) {
-      setFormError("Add at least one sender route before enabling outbound mail.");
+      setFormError(t.outbound.errNoRoutesWhenEnabled);
       return;
     }
 
@@ -321,14 +312,12 @@ export default function MailSettings({
         routes: routePayload,
       });
       applySettings(updated);
-      setSavedNotice("Settings saved.");
+      setSavedNotice(t.outbound.savedNotice);
       onSaved();
     } catch (err) {
       if (err instanceof MailSettingsConflict) setConflict(true);
       setFormError(
-        err instanceof Error
-          ? err.message
-          : "Couldn’t save outbound mail settings.",
+        err instanceof Error ? err.message : t.outbound.errSaveFailed,
       );
     } finally {
       setSaving(false);
@@ -336,123 +325,185 @@ export default function MailSettings({
   }
 
   return (
-    <Modal
-      title="Outbound mail settings"
-      className="mail-dialog settings-dialog"
-      onClose={() => !saving && onClose()}
-    >
+    <form className="admin-page" onSubmit={submit}>
+      <header className="admin-page-header">
+        <div>
+          <h1>{t.outbound.title}</h1>
+          <p>{t.outbound.description}</p>
+        </div>
+        <div className="admin-header-actions">
+          <button
+            type="button"
+            className="button"
+            disabled={loading || saving}
+            onClick={() => {
+              setSavedNotice("");
+              setReloadVersion((v) => v + 1);
+            }}
+          >
+            <Icon name="refresh" size={14} className={loading ? "spin" : ""} />
+            {t.outbound.reload}
+          </button>
+          <button
+            type="submit"
+            className="button primary"
+            disabled={loading || !!loadError || saving || conflict}
+          >
+            {saving ? t.outbound.saving : t.outbound.saveChanges}
+          </button>
+        </div>
+      </header>
+
       {loading ? (
-        <p role="status" className="modal-description">
-          Loading outbound settings…
-        </p>
+        <div
+          className="admin-rows"
+          role="status"
+          aria-label={t.outbound.loadingAria}
+        >
+          <div className="skeleton line" />
+          <div className="skeleton line long" />
+          <div className="skeleton loading-block" />
+        </div>
       ) : loadError ? (
-        <>
-          <div className="inline-error" role="alert">
-            <Icon name="info" size={18} />
-            <span>{loadError}</span>
-          </div>
-          <div className="modal-actions">
-            <button type="button" className="button" onClick={onClose}>
-              Close
-            </button>
-            <button
-              type="button"
-              className="button primary"
-              onClick={() => setReloadVersion((v) => v + 1)}
-            >
-              <Icon name="refresh" size={16} /> Retry
-            </button>
-          </div>
-        </>
+        <div className="inline-banner error" role="alert">
+          <Icon name="alert" size={16} />
+          <span>{loadError}</span>
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => setReloadVersion((v) => v + 1)}
+          >
+            {t.common.retry}
+          </button>
+        </div>
       ) : (
-        <form onSubmit={submit} className="mail-settings-form">
+        <>
           {capabilities && !capabilities.encryptionConfigured && (
-            <div className="settings-banner warning" role="alert">
-              <Icon name="info" size={16} />
+            <div className="inline-banner warning" role="alert">
+              <Icon name="alert" size={16} />
               <span>
-                <code>CONFIG_ENCRYPTION_KEY</code> is not configured on the
-                Worker. Set a secret of at least 16 characters before saving
-                provider credentials.
+                {t.outbound.encryptionWarningPrefix}
+                <code>CONFIG_ENCRYPTION_KEY</code>
+                {t.outbound.encryptionWarningSuffix}
               </span>
             </div>
           )}
+
           {capabilities?.separateSecret && (
-            <div className="settings-banner info">
+            <div className="inline-banner info">
               <Icon name="shield" size={16} />
               <span>
-                Separate <code>SEND_SECRET</code> is active for{" "}
-                <code>POST /api/send</code>.
+                {t.outbound.separateSecretPrefix}
+                <code>SEND_SECRET</code>
+                {t.outbound.separateSecretMiddle}
+                <code>POST /api/send</code>
+                {t.outbound.separateSecretSuffix}
               </span>
             </div>
           )}
+
           {savedNotice && (
-            <div className="mail-success" role="status">
-              <Icon name="check" size={16} /> {savedNotice}
+            <div className="inline-banner success" role="status">
+              <Icon name="checkCircle" size={16} />
+              <span>{savedNotice}</span>
             </div>
           )}
 
-          <fieldset className="compose-fields" disabled={saving}>
-            <div className="settings-general">
-              <button
-                type="button"
-                className="auto-refresh"
-                role="switch"
-                aria-label="Enable outbound mail"
-                aria-checked={enabled}
-                onClick={() => {
-                  setSavedNotice("");
-                  setEnabled(!enabled);
-                }}
-              >
-                <span className="switch-track" aria-hidden="true">
-                  <span />
-                </span>
-                Enable outbound mail
-              </button>
-              <label className="settings-inline-field">
-                <span>Rate limit / 60s</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={10000}
-                  step={1}
-                  required
-                  value={rateLimit}
-                  onChange={(event) => {
+          {formError && (
+            <div className="inline-banner error" role="alert">
+              <Icon name="alert" size={16} />
+              <span>{formError}</span>
+              {conflict && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => {
                     setSavedNotice("");
-                    setRateLimit(event.target.value);
+                    setReloadVersion((v) => v + 1);
                   }}
-                />
-              </label>
+                >
+                  {t.outbound.reloadDiscard}
+                </button>
+              )}
             </div>
+          )}
 
-            <div className="settings-section">
-              <div className="settings-section-head">
+          <fieldset className="admin-fieldset" disabled={saving}>
+            <section className="admin-section">
+              <div className="admin-section-head">
                 <div>
-                  <h3>Providers</h3>
-                  <p>
-                    Credentials are encrypted in D1 and never returned to the
-                    browser.
-                  </p>
+                  <h2>{t.outbound.general}</h2>
+                  <p>{t.outbound.generalDesc}</p>
+                </div>
+              </div>
+              <div className="admin-general-row">
+                <button
+                  type="button"
+                  className="switch-control"
+                  role="switch"
+                  aria-label={t.outbound.enableAria}
+                  aria-checked={enabled}
+                  onClick={() => {
+                    setSavedNotice("");
+                    setEnabled(!enabled);
+                  }}
+                >
+                  <span className="switch-track" aria-hidden="true">
+                    <span />
+                  </span>
+                  <span>
+                    {enabled ? t.outbound.enabled : t.outbound.disabled}
+                  </span>
+                </button>
+
+                <label className="admin-inline-number">
+                  <span>{t.outbound.rateLimit}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10000}
+                    step={1}
+                    required
+                    className="tabular"
+                    value={rateLimit}
+                    onChange={(event) => {
+                      setSavedNotice("");
+                      setRateLimit(event.target.value);
+                    }}
+                  />
+                </label>
+              </div>
+            </section>
+
+            <section className="admin-section">
+              <div className="admin-section-head">
+                <div>
+                  <h2>{t.outbound.providers}</h2>
+                  <p>{t.outbound.providersDesc}</p>
                 </div>
                 <button
                   type="button"
                   className="button"
                   onClick={addProvider}
                 >
-                  <Icon name="plus" size={15} /> Add provider
+                  <Icon name="plus" size={14} />
+                  {t.outbound.addProvider}
                 </button>
               </div>
+
               {providers.length === 0 ? (
-                <p className="settings-empty">No providers configured yet.</p>
+                <p className="admin-empty-note">{t.outbound.noProviders}</p>
               ) : (
-                <div className="settings-list">
+                <div className="admin-rows">
                   {providers.map((row) => (
-                    <div className="provider-card" key={row.key}>
-                      <div className="provider-card-head">
-                        <label>
-                          Name
+                    <div className="provider-row" key={row.key}>
+                      <div className="provider-head-grid">
+                        <div className="admin-field">
+                          <label htmlFor={`p-name-${row.key}`}>
+                            {t.outbound.name}
+                          </label>
                           <input
+                            id={`p-name-${row.key}`}
                             type="text"
                             required
                             autoCapitalize="none"
@@ -461,13 +512,18 @@ export default function MailSettings({
                             placeholder="smtp_main"
                             value={row.name}
                             onChange={(event) =>
-                              updateProvider(row.key, { name: event.target.value })
+                              updateProvider(row.key, {
+                                name: event.target.value,
+                              })
                             }
                           />
-                        </label>
-                        <label>
-                          Type
+                        </div>
+                        <div className="admin-field">
+                          <label htmlFor={`p-type-${row.key}`}>
+                            {t.outbound.type}
+                          </label>
                           <select
+                            id={`p-type-${row.key}`}
                             value={row.type}
                             onChange={(event) => {
                               const nextType = event.target
@@ -487,16 +543,16 @@ export default function MailSettings({
                             >
                               Cloudflare EMAIL
                               {!capabilities?.cloudflareBinding
-                                ? " (unbound)"
+                                ? t.outbound.cloudflareUnbound
                                 : ""}
                             </option>
                           </select>
-                        </label>
+                        </div>
                         <button
                           type="button"
-                          className="icon-button delete-button"
-                          aria-label={`Remove provider ${row.name}`}
-                          title="Remove provider"
+                          className="icon-button danger-hover bordered"
+                          aria-label={t.outbound.removeProvider(row.name)}
+                          title={t.outbound.removeProviderTitle}
                           onClick={() => removeProvider(row.key)}
                         >
                           <Icon name="trash" size={16} />
@@ -504,65 +560,79 @@ export default function MailSettings({
                       </div>
 
                       {row.type === "smtp" && (
-                        <div className="provider-grid">
-                          <label className="span-2">
-                            SMTP host
-                            <input
-                              type="text"
-                              required
-                              autoCapitalize="none"
-                              autoComplete="off"
-                              spellCheck={false}
-                              placeholder="smtp.example.com"
-                              value={row.host}
-                              onChange={(event) =>
-                                updateProvider(row.key, {
-                                  host: event.target.value,
-                                })
-                              }
-                            />
-                          </label>
-                          <label>
-                            Port
-                            <input
-                              type="number"
-                              min={1}
-                              max={65535}
-                              required
-                              value={row.port}
-                              onChange={(event) => {
-                                const nextPort = event.target.value;
-                                const patch: Partial<ProviderRow> = {
-                                  port: nextPort,
-                                };
-                                if (nextPort === "587") {
-                                  patch.security = "starttls";
-                                } else if (nextPort === "465") {
-                                  patch.security = "tls";
+                        <>
+                          <div className="provider-smtp-grid">
+                            <div className="admin-field">
+                              <label htmlFor={`p-host-${row.key}`}>
+                                {t.outbound.smtpHost}
+                              </label>
+                              <input
+                                id={`p-host-${row.key}`}
+                                type="text"
+                                required
+                                autoCapitalize="none"
+                                autoComplete="off"
+                                spellCheck={false}
+                                placeholder="smtp.example.com"
+                                value={row.host}
+                                onChange={(event) =>
+                                  updateProvider(row.key, {
+                                    host: event.target.value,
+                                  })
                                 }
-                                updateProvider(row.key, patch);
-                              }}
-                            />
-                          </label>
-                          <label>
-                            Security
-                            <select
-                              value={row.security}
-                              onChange={(event) =>
-                                updateProvider(row.key, {
-                                  security: event.target.value as
-                                    | "tls"
-                                    | "starttls",
-                                })
-                              }
-                            >
-                              <option value="tls">TLS (465)</option>
-                              <option value="starttls">STARTTLS (587)</option>
-                            </select>
-                          </label>
-                          <label className="span-2">
-                            Username
+                              />
+                            </div>
+                            <div className="admin-field">
+                              <label htmlFor={`p-port-${row.key}`}>
+                                {t.outbound.port}
+                              </label>
+                              <input
+                                id={`p-port-${row.key}`}
+                                type="number"
+                                min={1}
+                                max={65535}
+                                required
+                                className="tabular"
+                                value={row.port}
+                                onChange={(event) => {
+                                  const nextPort = event.target.value;
+                                  const patch: Partial<ProviderRow> = {
+                                    port: nextPort,
+                                  };
+                                  if (nextPort === "587")
+                                    patch.security = "starttls";
+                                  else if (nextPort === "465")
+                                    patch.security = "tls";
+                                  updateProvider(row.key, patch);
+                                }}
+                              />
+                            </div>
+                            <div className="admin-field">
+                              <label htmlFor={`p-sec-${row.key}`}>
+                                {t.outbound.security}
+                              </label>
+                              <select
+                                id={`p-sec-${row.key}`}
+                                value={row.security}
+                                onChange={(event) =>
+                                  updateProvider(row.key, {
+                                    security: event.target.value as
+                                      | "tls"
+                                      | "starttls",
+                                  })
+                                }
+                              >
+                                <option value="tls">TLS (465)</option>
+                                <option value="starttls">STARTTLS (587)</option>
+                              </select>
+                            </div>
+                          </div>
+                          <div className="admin-field">
+                            <label htmlFor={`p-user-${row.key}`}>
+                              {t.outbound.username}
+                            </label>
                             <input
+                              id={`p-user-${row.key}`}
                               type="text"
                               required
                               autoCapitalize="none"
@@ -576,14 +646,17 @@ export default function MailSettings({
                                 })
                               }
                             />
-                          </label>
-                        </div>
+                          </div>
+                        </>
                       )}
 
                       {row.type === "custom" && (
-                        <label>
-                          HTTPS endpoint
+                        <div className="admin-field">
+                          <label htmlFor={`p-url-${row.key}`}>
+                            {t.outbound.httpsEndpoint}
+                          </label>
                           <input
+                            id={`p-url-${row.key}`}
                             type="url"
                             required
                             autoCapitalize="none"
@@ -597,33 +670,39 @@ export default function MailSettings({
                               })
                             }
                           />
-                        </label>
+                        </div>
                       )}
 
                       {row.type !== "cloudflare" && (
-                        <label>
-                          <span>
-                            {row.type === "smtp"
-                              ? "SMTP password"
-                              : row.type === "resend"
-                                ? "Resend API key"
-                                : "Bearer token"}
-                            {canKeepSecret(row) && (
-                              <span className="saved-pill">Saved</span>
-                            )}
-                            {row.hasSecret && !canKeepSecret(row) && (
-                                <span className="saved-pill">Re-enter credential</span>
-                              )}
-                          </span>
-                          <div className="secret-input-row">
+                        <div className="admin-field">
+                          <div className="admin-field-label">
+                            <label htmlFor={`p-secret-${row.key}`}>
+                              {row.type === "smtp"
+                                ? t.outbound.smtpPassword
+                                : row.type === "resend"
+                                  ? t.outbound.resendApiKey
+                                  : t.outbound.bearerToken}
+                            </label>
+                            {canKeepSecret(row) ? (
+                              <span className="credential-note saved">
+                                {t.outbound.savedKeep}
+                              </span>
+                            ) : row.hasSecret ? (
+                              <span className="credential-note required">
+                                {t.outbound.reenterCredential}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="provider-secret-row">
                             <input
+                              id={`p-secret-${row.key}`}
                               type={row.showSecret ? "text" : "password"}
                               autoComplete="new-password"
                               required={requiresSecret(row)}
                               placeholder={
                                 requiresSecret(row)
-                                  ? "Enter credential for this provider"
-                                  : "Leave blank to keep saved credential"
+                                  ? t.outbound.enterCredentialPlaceholder
+                                  : t.outbound.keepCredentialPlaceholder
                               }
                               value={row.secret}
                               onChange={(event) =>
@@ -636,7 +715,9 @@ export default function MailSettings({
                               type="button"
                               className="icon-button"
                               aria-label={
-                                row.showSecret ? "Hide secret" : "Show secret"
+                                row.showSecret
+                                  ? t.outbound.hideSecret
+                                  : t.outbound.showSecret
                               }
                               aria-pressed={row.showSecret}
                               onClick={() =>
@@ -648,21 +729,22 @@ export default function MailSettings({
                               <Icon name="eye" size={16} />
                             </button>
                           </div>
-                        </label>
+                        </div>
                       )}
                     </div>
                   ))}
                 </div>
               )}
-            </div>
+            </section>
 
-            <div className="settings-section">
-              <div className="settings-section-head">
+            <section className="admin-section">
+              <div className="admin-section-head">
                 <div>
-                  <h3>Sender routes</h3>
+                  <h2>{t.outbound.routes}</h2>
                   <p>
-                    Exact addresses override <code>*@domain</code>. Subdomains
-                    need separate entries.
+                    {t.outbound.routesDescPrefix}
+                    <code>*@domain</code>
+                    {t.outbound.routesDescSuffix}
                   </p>
                 </div>
                 <button
@@ -671,23 +753,29 @@ export default function MailSettings({
                   onClick={addRoute}
                   disabled={providerOptions.length === 0}
                 >
-                  <Icon name="plus" size={15} /> Add route
+                  <Icon name="plus" size={14} />
+                  {t.outbound.addRoute}
                 </button>
               </div>
+
               {routes.length === 0 ? (
-                <p className="settings-empty">No sender routes configured.</p>
+                <p className="admin-empty-note">
+                  {t.outbound.noRoutesPrefix}
+                  <code>*@example.com</code>
+                  {t.outbound.noRoutesSuffix}
+                </p>
               ) : (
-                <div className="settings-list">
+                <div className="admin-rows">
                   {routes.map((row) => (
-                    <div className="route-row" key={row.key}>
+                    <div className="route-row-grid" key={row.key}>
                       <input
                         type="text"
                         required
-                        aria-label="Sender address or wildcard domain"
+                        aria-label={t.outbound.routePatternAria}
                         autoCapitalize="none"
                         autoComplete="off"
                         spellCheck={false}
-                        placeholder="*@example.com or admin@example.com"
+                        placeholder={t.outbound.routePlaceholder}
                         value={row.pattern}
                         onChange={(event) =>
                           updateRoute(row.key, { pattern: event.target.value })
@@ -695,14 +783,14 @@ export default function MailSettings({
                       />
                       <select
                         required
-                        aria-label="Target provider"
+                        aria-label={t.outbound.targetProviderAria}
                         value={row.provider}
                         onChange={(event) =>
                           updateRoute(row.key, { provider: event.target.value })
                         }
                       >
                         <option value="" disabled>
-                          Select provider
+                          {t.outbound.selectProvider}
                         </option>
                         {providerOptions.map((provider) => (
                           <option key={provider.key} value={provider.key}>
@@ -712,9 +800,9 @@ export default function MailSettings({
                       </select>
                       <button
                         type="button"
-                        className="icon-button delete-button"
-                        aria-label={`Remove route ${row.pattern}`}
-                        title="Remove route"
+                        className="icon-button danger-hover bordered"
+                        aria-label={t.outbound.removeRoute(row.pattern)}
+                        title={t.outbound.removeRouteTitle}
                         onClick={() => removeRoute(row.key)}
                       >
                         <Icon name="trash" size={16} />
@@ -723,43 +811,10 @@ export default function MailSettings({
                   ))}
                 </div>
               )}
-            </div>
+            </section>
           </fieldset>
-
-          {formError && (
-            <div className="inline-error" role="alert">
-              <Icon name="info" size={16} />
-              <span>{formError}</span>
-              {conflict && (
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => {
-                    setSavedNotice("");
-                    setReloadVersion((version) => version + 1);
-                  }}
-                >
-                  Reload settings (discard edits)
-                </button>
-              )}
-            </div>
-          )}
-
-          <div className="modal-actions">
-            <button
-              type="button"
-              className="button"
-              onClick={onClose}
-              disabled={saving}
-            >
-              Close
-            </button>
-            <button className="button primary" disabled={saving || conflict}>
-              {saving ? "Saving…" : "Save settings"}
-            </button>
-          </div>
-        </form>
+        </>
       )}
-    </Modal>
+    </form>
   );
 }
