@@ -149,3 +149,85 @@ test('pre-005 outbound schema fails closed before contacting the provider', asyn
   assert.equal(calls.length, 0);
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM sent_emails').first('n'), 0);
 });
+
+test('a reply replays its receipt after the original is deleted without bypassing send authentication', async (t) => {
+  const { api, send, calls } = await setup(t, { ...resend, SEND_SECRET: 'sender' });
+  await api('/fixture/incoming', {
+    method: 'POST',
+    body: 'From: customer@example.org\r\nMessage-ID: <original@example.org>\r\nSubject: Ticket\r\n\r\nHello',
+  });
+  const original = (await (await api('/api/emails')).json()).items[0].id;
+  const input = { ...message, replyToId: original };
+  const first = await send(input, 'reply', 'sender');
+  assert.equal(first.status, 202);
+  const receipt = await first.json();
+  assert.equal((await api('/api/emails/' + original, { method: 'DELETE' })).status, 204);
+  assert.equal((await api('/api/send', { method: 'POST', headers: { 'Idempotency-Key': 'reply' } })).status, 401);
+  const retry = await send(input, 'reply', 'sender');
+  assert.equal(retry.status, 202);
+  assert.deepEqual(await retry.json(), receipt);
+  assert.equal((await send({ ...input, subject: 'Changed' }, 'reply', 'sender')).status, 409);
+  assert.equal((await send({ ...input, replyToId: 'different' }, 'reply', 'sender')).status, 409);
+  assert.equal((await send({ ...input, inReplyTo: '<original@example.org>' }, 'reply', 'sender')).status, 400);
+  assert.equal((await send(input, 'fresh', 'sender')).status, 404);
+  assert.equal(calls.length, 1);
+});
+
+test('legacy reservations are replayable despite disabled, changed or invalid sender settings', async (t) => {
+  const input = { ...message, replyToId: 'deleted' };
+  for (const [settings, freshStatus] of [
+    [{}, 403],
+    [{ ...resend, MAIL_FROM_DOMAIN: 'new-domain.example.net' }, 403],
+    [{ MAIL_PROVIDER: 'unsupported' }, 503],
+  ]) {
+    const { db, send, calls } = await setup(t, settings);
+    // A migration-004 reply stored its derived headers separately from replyToId.
+    const { replyToId, ...body } = input;
+    const saved = JSON.stringify({ ...body, headers: {
+      'In-Reply-To': '<old-parent@example.org>', References: '<old-parent@example.org>',
+    }, replyToId });
+    await db.prepare(
+      'INSERT INTO sent_emails (id, request_key, provider, provider_id, message, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).bind('legacy', 'replay', 'default', 'legacy-receipt', saved, 'accepted', '2001-01-01T00:00:00.000Z').run();
+    const replay = await send(input, 'replay');
+    assert.equal(replay.status, 202);
+    assert.deepEqual(await replay.json(), {
+      id: 'legacy', status: 'accepted', providerId: 'legacy-receipt', messageId: null,
+    });
+    assert.equal((await send({ ...input, text: 'different' }, 'replay')).status, 409);
+    assert.equal((await send(input, 'fresh')).status, freshStatus);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('explicit thread headers remain part of the idempotency comparison', async (t) => {
+  const { send, calls } = await setup(t, resend);
+  const input = { ...message, inReplyTo: '<parent@example.org>', references: ['<root@example.org>'] };
+  const first = await send(input, 'thread');
+  assert.equal(first.status, 202);
+  assert.equal((await send({ ...input, inReplyTo: '<different@example.org>' }, 'thread')).status, 409);
+  assert.equal((await send({ ...input, references: ['<another@example.org>'] }, 'thread')).status, 409);
+  assert.equal(calls.length, 1);
+});
+
+test('disabled old receive-only schemas and pre-005 receipts remain safe to replay', async (t) => {
+  const { db, send, calls } = await setup(t, {});
+  await db.prepare('DROP INDEX idx_sent_sender_created').run();
+  await db.prepare('ALTER TABLE sent_emails DROP COLUMN message_id').run();
+  await db.prepare(
+    'INSERT INTO sent_emails (id, request_key, provider, provider_id, message, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).bind('legacy', 'old-key', 'default', 'old-receipt', JSON.stringify(message), 'accepted', '2001-01-01T00:00:00.000Z').run();
+  assert.equal((await send(message, 'old-key')).status, 202);
+  await db.prepare("UPDATE sent_emails SET status = 'sending', created_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')").run();
+  const pending = await send(message, 'old-key');
+  assert.equal(pending.status, 409);
+  assert.equal((await pending.json()).status, 'sending');
+  await db.prepare("UPDATE sent_emails SET created_at = '2001-01-01T00:00:00.000Z'").run();
+  const expired = await send(message, 'old-key');
+  assert.equal(expired.status, 502);
+  assert.equal((await expired.json()).status, 'unknown');
+  assert.equal((await send(message, 'fresh')).status, 403);
+  await db.prepare('DROP TABLE sent_emails').run();
+  assert.equal((await send(message, 'fresh')).status, 403);
+  assert.equal(calls.length, 0);
+});

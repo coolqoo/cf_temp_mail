@@ -2,7 +2,6 @@ import { getMailConfig } from './config';
 import { isMessageId, maxReferenceCount, maxReferencesLength, parseReferences, withParent } from './threading';
 import { isMailbox, isObject, MailError, ProviderFailure, type MailEnv, type Message, type Receipt } from './types';
 
-type Config = NonNullable<ReturnType<typeof getMailConfig>>;
 const fields = new Set([
   'from', 'fromName', 'to', 'subject', 'text', 'html', 'replyTo', 'replyToId', 'inReplyTo', 'references',
 ]);
@@ -132,14 +131,61 @@ function result(id: string, status: Attempt['status'], { providerId, messageId }
   }
 }
 
-async function send(request: Request, db: D1Database, config: Config) {
+async function send(request: Request, env: MailEnv) {
+  const db = env.DB;
+  const disabled = !env.MAIL_PROVIDER && env.MAIL_CONFIG === undefined;
   const key = request.headers.get('Idempotency-Key');
   if (key !== null && !/^[\x21-\x7e]{1,128}$/.test(key)) {
     throw new MailError(400, 'Invalid Idempotency-Key.');
   }
+  if (disabled && key === null) throw new MailError(403, 'Sending is disabled.');
   const { message, replyToId } = await readMessage(request);
-  const route = config.resolve(message.from);
-  if (replyToId) message.headers = await threadHeaders(db, replyToId);
+  const original = JSON.stringify({ ...message, replyToId });
+
+  // Replay the reserved request itself, not mutable inbox metadata or routing.
+  // Legacy replies already store replyToId and the headers derived during sending.
+  async function replay() {
+    if (key === null) return;
+    let prior: Attempt | null;
+    const lookup = (columns: string) => db
+      .prepare(`SELECT id, message, ${statusColumn}, ${columns} FROM sent_emails WHERE request_key = ?`)
+      .bind(key)
+      .first<Attempt>();
+    try {
+      prior = await lookup(idsColumn);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      if (disabled && /no such table:\s*sent_emails\b/i.test(error.message)) return;
+      // 004 receipts are safe to read while awaiting 005, without inventing a header ID.
+      if (!/no such column:\s*message_id\b/i.test(error.message)) throw error;
+      prior = await lookup('provider_id AS providerId, NULL AS messageId');
+    }
+    if (!prior) return;
+    const saved = JSON.parse(prior.message);
+    if (saved.replyToId) delete saved.headers;
+    if (JSON.stringify(saved) !== original)
+      throw new MailError(409, 'Idempotency-Key already used for another message.');
+    return result(prior.id, prior.status, prior);
+  }
+
+  const previous = await replay();
+  if (previous) return previous;
+  if (disabled) throw new MailError(403, 'Sending is disabled.');
+
+  let config: NonNullable<ReturnType<typeof getMailConfig>>;
+  let route: ReturnType<typeof config.resolve>;
+  try {
+    const resolved = getMailConfig(env);
+    if (!resolved) throw new MailError(403, 'Sending is disabled.');
+    config = resolved;
+    route = config.resolve(message.from);
+    if (replyToId) message.headers = await threadHeaders(db, replyToId);
+  } catch (error) {
+    // Another identical request may have reserved the key during the lookup.
+    const previous = await replay();
+    if (previous) return previous;
+    throw error;
+  }
 
   const id = crypto.randomUUID();
   const payload = JSON.stringify({ ...message, replyToId });
@@ -164,16 +210,9 @@ async function send(request: Request, db: D1Database, config: Config) {
     )
     .run();
   if (!reserved.meta.changes) {
-    const prior =
-      key &&
-      (await db
-        .prepare(`SELECT id, message, ${statusColumn}, ${idsColumn} FROM sent_emails WHERE request_key = ?`)
-        .bind(key)
-        .first<Attempt>());
-    if (!prior) throw new MailError(429, 'Sending limit reached. Wait one minute.');
-    if (prior.message !== payload)
-      throw new MailError(409, 'Idempotency-Key already used for another message.');
-    return result(prior.id, prior.status, prior);
+    const previous = await replay();
+    if (previous) return previous;
+    throw new MailError(429, 'Sending limit reached. Wait one minute.');
   }
 
   let status: Attempt['status'] = 'accepted';
@@ -235,12 +274,11 @@ export async function handleMail(request: Request, env: MailEnv, url: URL, path:
         throw new MailError(403, 'Sending is disabled.');
       return { code: 200, body: await history(env.DB, url, path.split('/')[3]) };
     }
-    const config = getMailConfig(env);
     if (request.method === 'GET' && path === '/api/mail/config') {
+      const config = getMailConfig(env);
       return { code: 200, body: { senders: config?.senders ?? [], separateSecret: !!env.SEND_SECRET } };
     }
-    if (!config) throw new MailError(403, 'Sending is disabled.');
-    if (request.method === 'POST' && path === '/api/send') return await send(request, env.DB, config);
+    if (request.method === 'POST' && path === '/api/send') return await send(request, env);
     throw new MailError(404, 'Not found.');
   } catch (error) {
     if (error instanceof MailError) return { code: error.status, body: { error: error.message } };

@@ -127,7 +127,7 @@ To reply to a received message, pass its local `replyToId`; the Worker reads the
 - `429` means the rolling 60-second limit has been reached. `MAIL_RATE_LIMIT` defaults to 10 submission attempts across the deployment. Failed attempts count.
 - `502` with `failed` indicates a rejection or pre-submission failure. With `unknown`, check the upstream provider before resending. There is no automatic retry or fallback to another transport.
 
-Supply a unique `Idempotency-Key` (1–128 printable non-space ASCII characters) for each logical submission. Reuse it on network retries with the same content. The key remains reserved for the lifetime of its D1 record. Replays return the original outcome. A different payload or a submission in progress returns `409`. Interrupted attempts still pending after two minutes display as `unknown`.
+Supply a unique `Idempotency-Key` (1–128 printable non-space ASCII characters) for each logical submission. Reuse it on network retries with the same content. The key remains reserved for the lifetime of its D1 record. An authenticated replay of the same message returns the original outcome even if the inbox original has been removed or sender settings have changed or been disabled. It never submits another email. A different payload or a submission in progress returns `409`; new sends still require an enabled, authorized sender. Interrupted attempts still pending after two minutes display as `unknown`.
 
 | Endpoint | Result |
 | --- | --- |

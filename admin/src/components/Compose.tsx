@@ -1,7 +1,8 @@
 import { useRef, useState, type FormEvent } from "react";
 import { sendMail } from "../api";
 import { useAppContext } from "../context";
-import type { Email, MailConfig } from "../types";
+import type { Email, MailConfig, OutgoingMessage } from "../types";
+import { reserveSubmission } from "../submissionKeys";
 import { senderAddress } from "../utils";
 import Icon from "./Icon";
 import Modal from "./Modal";
@@ -21,7 +22,7 @@ export default function Compose({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [html, setHtml] = useState(false);
-  const requestKey = useRef("");
+  const pendingKeys = useRef(new Map<string, string>());
   const { senders, separateSecret } = config;
   const fixed = senders.filter((value) => !value.startsWith("*@"));
   const domains = senders.filter((value) => value.startsWith("*@"));
@@ -52,31 +53,30 @@ export default function Compose({
       setError("Choose an authorized From address.");
       return;
     }
-    requestKey.current ||= Array.from(
-      crypto.getRandomValues(new Uint32Array(4)),
-    ).join("-");
+    const message: OutgoingMessage = {
+      from: field("from"),
+      to: [
+        ...new Set(field("to").split(",").map((address) => address.trim())),
+      ],
+      subject: field("subject"),
+      [html ? "html" : "text"]: String(form.get("body")),
+      replyToId: reply?.id,
+    };
+    const submission = reserveSubmission(pendingKeys.current, message);
     setBusy(true);
     setError("");
     try {
       const result = await sendMail(
         apiBaseUrl,
         separateSecret ? field("secret") : apiSecret,
-        {
-          from: field("from"),
-          to: field("to")
-            .split(",")
-            .map((address) => address.trim()),
-          subject: field("subject"),
-          [html ? "html" : "text"]: String(form.get("body")),
-          replyToId: reply?.id,
-        },
-        requestKey.current,
+        message,
+        submission.key,
       );
       if (result.status === "accepted") {
         onAccepted();
         return;
       }
-      if (result.status === "failed") requestKey.current = "";
+      if (result.status === "failed") submission.clearFailed();
       setError(result.error || "Check Sent before trying again.");
     } catch {
       setError("No confirmation received. Check Sent before resending.");
@@ -91,13 +91,7 @@ export default function Compose({
       className="mail-dialog"
       onClose={() => !busy && onClose()}
     >
-      <form
-        onSubmit={submit}
-        onChange={(event) => {
-          if (event.target.getAttribute("name") !== "secret")
-            requestKey.current = "";
-        }}
-      >
+      <form onSubmit={submit}>
         <fieldset className="compose-fields" disabled={busy}>
           <label>
             From
