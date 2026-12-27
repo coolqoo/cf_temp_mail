@@ -15,6 +15,7 @@ export default function InboxList({
     emails,
     isLoadingList,
     totalEmails,
+    totalEmailsEstimated,
     currentPage,
     pageSize,
     hasMore,
@@ -30,6 +31,8 @@ export default function InboxList({
   const [recipient, setRecipient] = useState(filterToAddress);
   const startIndex = (currentPage - 1) * pageSize;
   const displayedTotal = Math.max(totalEmails, startIndex + emails.length);
+  const countPrefix = totalEmailsEstimated ? "≈" : "";
+  const countTitle = totalEmailsEstimated ? "Estimated until you manually refresh" : "Total matching messages";
   const basePages = Math.max(1, Math.ceil(displayedTotal / pageSize));
   const pages = hasMore
     ? Math.max(basePages, currentPage + 1)
@@ -44,7 +47,9 @@ export default function InboxList({
       <div className="list-panel-header">
         <div className="list-title">
           <h2>{filterUnreadOnly ? "Unread messages" : "All messages"}</h2>
-          <span className="count-badge">{totalEmails.toLocaleString()}</span>
+          <span className="count-badge" title={countTitle}>
+            {countPrefix}{totalEmails.toLocaleString()}
+          </span>
         </div>
         <span className="list-sort">Newest first</span>
       </div>
@@ -273,7 +278,7 @@ export default function InboxList({
           {isLoadingList
             ? "Updating messages…"
             : emails.length
-              ? `${startIndex + 1}–${startIndex + emails.length} of ${displayedTotal.toLocaleString()}`
+              ? `${startIndex + 1}–${startIndex + emails.length} of ${countPrefix}${displayedTotal.toLocaleString()}`
               : "0 messages"}
         </span>
         <div>
@@ -293,7 +298,7 @@ export default function InboxList({
             />
           </button>
           <span>
-            {currentPage} <span>/ {pages}</span>
+            {currentPage} <span>/ {countPrefix}{pages}</span>
           </span>
           <button
             className="icon-button"

@@ -24,7 +24,7 @@ const MAX_SECRET_LENGTH = 2048;
 const MAX_USERNAME_LENGTH = 256;
 
 const PROVIDER_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
-const TOP_LEVEL_KEYS = new Set(['enabled', 'rateLimit', 'providers', 'routes']);
+const TOP_LEVEL_KEYS = new Set(['enabled', 'rateLimit', 'providers', 'routes', 'updatedAt']);
 const RESEND_KEYS = new Set(['type', 'secret']);
 const SMTP_KEYS = new Set(['type', 'host', 'port', 'security', 'username', 'secret']);
 const CUSTOM_KEYS = new Set(['type', 'endpoint', 'secret']);
@@ -38,6 +38,7 @@ interface SettingsRow {
 }
 
 export interface ResolvedMailConfig {
+  updatedAt: string;
   limit: number;
   senders: string[];
   resolve(from: string): { name: string; provider: MailProvider };
@@ -134,9 +135,28 @@ function isRoutePattern(pattern: string): boolean {
   return (pattern.startsWith('*@') && isDomain(pattern.slice(2))) || isMailbox(pattern);
 }
 
-export async function hasSavedMailSettings(db: D1Database): Promise<boolean> {
-  const result = await readSettingsRow(db);
-  return !result.missingTable && result.row !== null;
+function settingsView(env: MailEnv, row: SettingsRow | null): MailSettingsView {
+  const capabilities = getCapabilities(env);
+  if (!row) {
+    return {
+      enabled: false, rateLimit: DEFAULT_RATE_LIMIT, providers: {}, routes: {},
+      updatedAt: null, capabilities,
+    };
+  }
+  const parsed = parseStoredConfig(row.config);
+  if (!parsed) throw new MailError(503, 'Stored mail settings are corrupted.');
+  const providers: Record<string, MailProviderView> = Object.create(null);
+  for (const [name, value] of Object.entries(parsed.providers)) {
+    providers[name] = toProviderView(value);
+  }
+  const routes: Record<string, string> = Object.create(null);
+  for (const [pattern, target] of Object.entries(parsed.routes)) {
+    if (typeof target === 'string') routes[pattern] = target;
+  }
+  return {
+    enabled: Boolean(row.enabled), rateLimit: row.rate_limit, providers, routes,
+    updatedAt: row.updated_at, capabilities,
+  };
 }
 
 export async function getMailSettingsView(env: MailEnv): Promise<MailSettingsView> {
@@ -144,37 +164,16 @@ export async function getMailSettingsView(env: MailEnv): Promise<MailSettingsVie
   if (result.missingTable) {
     throw new MailError(503, 'Mail settings table not found. Apply migration 006.');
   }
-  const capabilities = getCapabilities(env);
-  if (!result.row) {
-    return {
-      enabled: false,
-      rateLimit: DEFAULT_RATE_LIMIT,
-      providers: {},
-      routes: {},
-      updatedAt: null,
-      capabilities,
-    };
-  }
-  const parsed = parseStoredConfig(result.row.config);
-  if (!parsed) throw new MailError(503, 'Stored mail settings are corrupted.');
+  return settingsView(env, result.row);
+}
 
-  const providers: Record<string, MailProviderView> = {};
-  for (const [name, value] of Object.entries(parsed.providers)) {
-    providers[name] = toProviderView(value);
-  }
-  const routes: Record<string, string> = {};
-  for (const [pattern, target] of Object.entries(parsed.routes)) {
-    if (typeof target === 'string') routes[pattern] = target;
-  }
+function revisionConflict(): never {
+  throw new MailError(409, 'Mail settings were changed. Reload before saving.');
+}
 
-  return {
-    enabled: Boolean(result.row.enabled),
-    rateLimit: result.row.rate_limit,
-    providers,
-    routes,
-    updatedAt: result.row.updated_at,
-    capabilities,
-  };
+function isRevision(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 }
 
 async function resolveEncryptedSecret(
@@ -204,18 +203,9 @@ async function resolveEncryptedSecret(
     return encryptSecret(rawSecret, encryptionKey);
   }
 
-  if (
-    existing &&
-    existing.type === type &&
-    typeof existing.encryptedSecret === 'string' &&
-    existing.encryptedSecret.startsWith('enc:v1:')
-  ) {
-    if (!hasValidEncryptionKey(encryptionKey)) {
-      throw new MailError(
-        503,
-        'Set CONFIG_ENCRYPTION_KEY (at least 16 characters) in Worker Secrets before saving credentials.',
-      );
-    }
+  if (existing && existing.type === type && typeof existing.encryptedSecret === 'string' &&
+      existing.encryptedSecret.startsWith('enc:v1:')) {
+    // Unused or disabled providers may be retained without access to their credentials.
     return existing.encryptedSecret;
   }
 
@@ -226,7 +216,10 @@ export async function saveMailSettings(env: MailEnv, input: unknown): Promise<Ma
   if (!isObject(input)) throw new MailError(400, 'Settings body must be a JSON object.');
   assertAllowedKeys(input, TOP_LEVEL_KEYS, 'settings');
 
-  const { enabled, rateLimit = DEFAULT_RATE_LIMIT, providers, routes } = input;
+  const { enabled, rateLimit = DEFAULT_RATE_LIMIT, providers, routes, updatedAt } = input;
+  if (updatedAt !== null && !isRevision(updatedAt)) {
+    throw new MailError(400, 'updatedAt must be the current settings revision or null.');
+  }
   if (typeof enabled !== 'boolean') {
     throw new MailError(400, 'enabled must be a boolean.');
   }
@@ -254,11 +247,12 @@ export async function saveMailSettings(env: MailEnv, input: unknown): Promise<Ma
   if (existingResult.missingTable) {
     throw new MailError(503, 'Mail settings table not found. Apply migration 006.');
   }
+  if ((existingResult.row?.updated_at ?? null) !== updatedAt) revisionConflict();
   const existingConfig = existingResult.row ? parseStoredConfig(existingResult.row.config) : null;
 
-  const storedProviders: Record<string, StoredProvider> = {};
+  const storedProviders: Record<string, StoredProvider> = Object.create(null);
   for (const [name, raw] of providerEntries) {
-    if (!PROVIDER_NAME_RE.test(name)) {
+    if (!PROVIDER_NAME_RE.test(name) || name === '__proto__') {
       throw new MailError(
         400,
         `Invalid provider name "${name}". Use 1-64 letters, digits, hyphens or underscores.`,
@@ -344,7 +338,7 @@ export async function saveMailSettings(env: MailEnv, input: unknown): Promise<Ma
       }
       case 'cloudflare': {
         assertAllowedKeys(raw, CLOUDFLARE_KEYS, `provider "${name}"`);
-        if (!env.EMAIL?.send) {
+        if (!env.EMAIL?.send && existingProvider?.type !== 'cloudflare') {
           throw new MailError(400, 'Cloudflare EMAIL binding is not configured on this Worker.');
         }
         storedProviders[name] = { type: 'cloudflare' };
@@ -355,7 +349,7 @@ export async function saveMailSettings(env: MailEnv, input: unknown): Promise<Ma
     }
   }
 
-  const storedRoutes: Record<string, string> = {};
+  const storedRoutes: Record<string, string> = Object.create(null);
   for (const [rawPattern, target] of routeEntries) {
     const pattern = rawPattern.trim().toLowerCase();
     if (!isRoutePattern(pattern)) {
@@ -373,8 +367,25 @@ export async function saveMailSettings(env: MailEnv, input: unknown): Promise<Ma
     storedRoutes[pattern] = target;
   }
 
-  if (enabled && Object.keys(storedRoutes).length === 0) {
-    throw new MailError(400, 'Add at least one sender route before enabling outbound mail.');
+  if (enabled) {
+    if (Object.keys(storedRoutes).length === 0)
+      throw new MailError(400, 'Add at least one sender route before enabling outbound mail.');
+    // Validate each active provider, but do not require unavailable credentials or
+    // bindings for saved providers that have no sender route.
+    for (const name of new Set(Object.values(storedRoutes))) {
+      const provider = storedProviders[name];
+      if (provider.type === 'cloudflare' && !env.EMAIL?.send)
+        throw new MailError(400, 'Cloudflare EMAIL binding is not configured on this Worker.');
+      if (provider.type !== 'cloudflare' && !hasValidEncryptionKey(env.CONFIG_ENCRYPTION_KEY))
+        throw new MailError(503, 'Set CONFIG_ENCRYPTION_KEY before enabling outbound mail.');
+      try {
+        await instantiateProvider(env, provider);
+      } catch (error) {
+        if (error instanceof MailError)
+          throw new MailError(503, `Re-enter the secret for provider "${name}" before enabling outbound mail.`);
+        throw error;
+      }
+    }
   }
 
   const storedConfig: StoredMailConfig = {
@@ -382,19 +393,22 @@ export async function saveMailSettings(env: MailEnv, input: unknown): Promise<Ma
     routes: storedRoutes,
   };
 
-  await env.DB.prepare(
-    `INSERT INTO mail_settings (id, enabled, rate_limit, config, updated_at)
-     VALUES (1, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-     ON CONFLICT(id) DO UPDATE SET
-       enabled = excluded.enabled,
-       rate_limit = excluded.rate_limit,
-       config = excluded.config,
-       updated_at = excluded.updated_at`,
-  )
-    .bind(enabled ? 1 : 0, rateLimit, JSON.stringify(storedConfig))
-    .run();
+  // A revision is monotonic even for writes within the same millisecond.
+  const nextRevision = new Date(Math.max(Date.now(), updatedAt === null ? 0 : Date.parse(updatedAt) + 1)).toISOString();
+  const row = {
+    enabled: enabled ? 1 : 0, rate_limit: rateLimit,
+    config: JSON.stringify(storedConfig), updated_at: nextRevision,
+  };
+  const saved = updatedAt === null
+    ? await env.DB.prepare(
+        'INSERT INTO mail_settings (id, enabled, rate_limit, config, updated_at) VALUES (1, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING',
+      ).bind(row.enabled, row.rate_limit, row.config, row.updated_at).run()
+    : await env.DB.prepare(
+        'UPDATE mail_settings SET enabled = ?, rate_limit = ?, config = ?, updated_at = ? WHERE id = 1 AND updated_at = ?',
+      ).bind(row.enabled, row.rate_limit, row.config, row.updated_at, updatedAt).run();
+  if (!saved.meta.changes) revisionConflict();
 
-  return getMailSettingsView(env);
+  return settingsView(env, row);
 }
 
 async function instantiateProvider(env: MailEnv, stored: unknown): Promise<MailProvider> {
@@ -487,6 +501,7 @@ export async function loadMailConfig(env: MailEnv): Promise<ResolvedMailConfig |
   if (!routes.size) invalidStoredConfig();
 
   return {
+    updatedAt: result.row.updated_at,
     limit,
     senders: [...routes.keys()],
     resolve(from: string) {

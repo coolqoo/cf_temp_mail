@@ -119,7 +119,7 @@ export default function InboxShell() {
         </div>
       </header>
       <main className="inbox-main" id="mailbox">
-        <div className={`page-heading${config ? " has-mail" : ""}`}>
+        <div className="page-heading has-mail">
           <div>
             <h1>Inbox</h1>
             <p>All incoming mail, in one place.</p>
@@ -150,27 +150,27 @@ export default function InboxShell() {
               />
               <span>{isLoadingList ? "Refreshing" : "Refresh"}</span>
             </button>
-            {config && (
-              <div className="mail-actions">
-                <button
-                  className="icon-button"
-                  aria-label="Outbound mail settings"
-                  title="Outbound mail settings"
-                  onClick={() => setDialog("mail-settings")}
-                >
-                  <Icon name="settings" size={16} />
-                </button>
-                <button className="button" onClick={() => setDialog("sent")}>
-                  <Icon name="send" size={16} /> Sent
-                </button>
+            <div className="mail-actions">
+              <button
+                className="icon-button"
+                aria-label="Outbound mail settings"
+                title="Outbound mail settings"
+                onClick={() => setDialog("mail-settings")}
+              >
+                <Icon name="settings" size={16} />
+              </button>
+              <button className="button" onClick={() => setDialog("sent")}>
+                <Icon name="send" size={16} /> Sent
+              </button>
+              {config && (
                 <button
                   className="button primary"
                   onClick={() => setDialog("compose")}
                 >
                   <Icon name="compose" size={16} /> Compose
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
         {error && (
@@ -211,22 +211,21 @@ export default function InboxShell() {
           onSaved={() => setConfigVersion((value) => value + 1)}
         />
       )}
-      {config &&
-        dialog &&
-        dialog !== "mail-settings" &&
-        (dialog === "sent" || dialog === "accepted" ? (
-          <Sent
-            accepted={dialog === "accepted"}
-            onClose={() => setDialog(null)}
-          />
-        ) : (
+      {(dialog === "sent" || dialog === "accepted") && (
+        <Sent
+          accepted={dialog === "accepted"}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {config && dialog &&
+        dialog !== "sent" && dialog !== "accepted" && dialog !== "mail-settings" && (
           <Compose
             config={config}
             reply={dialog === "compose" ? undefined : dialog}
             onClose={() => setDialog(null)}
             onAccepted={() => setDialog("accepted")}
           />
-        ))}
+        )}
       {settings && (
         <Modal title="Connection settings" onClose={() => setSettings(false)}>
           <div className="settings-icon">

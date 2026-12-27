@@ -7,6 +7,7 @@ export interface AppState {
   isAuthenticated: boolean;
   emails: Email[];
   totalEmails: number;
+  totalEmailsEstimated: boolean;
   currentPage: number;
   pageSize: number;
   hasMore: boolean;

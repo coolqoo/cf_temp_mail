@@ -96,6 +96,7 @@ export interface MailSettings {
 
 export interface MailSettingsPayload {
   enabled: boolean;
+  updatedAt: string | null;
   rateLimit: number;
   providers: Record<string, MailProviderInput>;
   routes: Record<string, string>;

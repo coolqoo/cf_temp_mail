@@ -116,7 +116,7 @@ All requests must include one of the following headers for authentication:
 - `Authorization: Bearer <your-secret>`
 - `x-api-key: <your-secret>`
 
-For outgoing mail see [POST /api/send, Admin settings and sent history](docs/outbound.md#api). For an existing database follow the [004 → 005 → 006 upgrade instructions](docs/outbound.md#upgrade) and configure `CONFIG_ENCRYPTION_KEY` before saving providers in the admin dashboard.
+For outgoing mail see [POST /api/send, Admin settings and sent history](docs/outbound.md#outbound-api). For an existing database follow the [004 → 005 → 006 upgrade instructions](docs/outbound.md#upgrade) and configure `CONFIG_ENCRYPTION_KEY` before saving providers in the admin dashboard.
 
 ### 1. List Emails
 Retrieve a list of received emails with recipient filtering and pagination support.
@@ -135,7 +135,7 @@ Retrieve a list of received emails with recipient filtering and pagination suppo
 | `to_address` | `string` | No | - | Existing exact, case-sensitive filter on the displayed To header (may contain a display name). |
 | `unread` | `boolean` | No | `false` | Filter for unread emails only (`1`, `true`, `yes`, or `on`) |
 
-New arrivals are timestamped by the Worker, not the sender's Date header. Older rows keep their original timestamps. Filters combine with AND. For incremental polling, fetch every page in the window before advancing `since`; overlap the prior boundary and deduplicate by local `id` so messages with the same timestamp are not dropped.
+New arrivals are timestamped by the Worker, not the sender's Date header. Older rows keep their original timestamps; do not let a legacy future Date header advance a polling watermark beyond the current time. Filters combine with AND. For incremental polling, fetch every page in the window before advancing `since`; overlap the prior boundary and deduplicate by local `id` so messages with the same timestamp are not dropped.
 
 Both list and detail include `messageId` and `inReplyTo` (RFC header IDs, null if unknown) and `references` (ordered array, empty if unavailable). For legacy data these are best-effort; raw headers not stored at receive time cannot be recovered.
 

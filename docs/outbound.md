@@ -6,7 +6,7 @@ Legacy environment variables (`MAIL_PROVIDER`, `MAIL_CONFIG`, `MAIL_FROM`, `MAIL
 
 ## Upgrade
 
-1. Use [init.sql](../schema/init.sql) **only for a fresh database**. On schema 003, apply [004](../schema/migration_004_outbound.sql), [005](../schema/migration_005_mail_threads.sql), and [006](../schema/migration_006_mail_settings.sql), each **once**. Substitute `--local` when testing on a local database. No mailboxes or addresses need to be re-created.
+1. Use [init.sql](../schema/init.sql) **only for a fresh database**. On schema 003, apply [004](../schema/migration_004_outbound.sql), [005](../schema/migration_005_mail_threads.sql), and [006](../schema/migration_006_mail_settings.sql), each **once**. If 004 and/or 005 have already been applied, skip those migrations; do not rerun their ALTER TABLE statements. If 006 is already present, no extra schema change is needed. Substitute `--local` when testing on a local database. No mailboxes or addresses need to be re-created.
 
    ```sh
    npx wrangler d1 execute temp_mail --remote --file=./schema/migration_004_outbound.sql
@@ -14,15 +14,15 @@ Legacy environment variables (`MAIL_PROVIDER`, `MAIL_CONFIG`, `MAIL_FROM`, `MAIL
    npx wrangler d1 execute temp_mail --remote --file=./schema/migration_006_mail_settings.sql
    ```
 
-2. Set a master encryption key (at least 16 characters) so provider credentials can be encrypted with AES-256-GCM before being saved to D1:
+2. Set a cryptographically random master encryption key (at least 16 characters; generate 32 random bytes, e.g. with `openssl rand -hex 32`) so provider credentials can be encrypted with AES-256-GCM before being saved to D1:
 
    ```sh
    npx wrangler secret put CONFIG_ENCRYPTION_KEY
    ```
 
-   Keep this key separate from `API_SECRET` so rotating `API_SECRET` does not invalidate saved provider credentials. If you rotate `CONFIG_ENCRYPTION_KEY`, sending fails closed until you re-enter provider secrets in the Admin UI.
+   Keep this key separate from `API_SECRET` so rotating `API_SECRET` does not invalidate saved provider credentials. If you rotate `CONFIG_ENCRYPTION_KEY`, sending fails closed until you re-enter provider secrets in the Admin UI. The global stop switch remains available if credentials or the EMAIL binding become unavailable.
 
-3. Optionally run `npx wrangler secret put SEND_SECRET`. When present, this is the only credential accepted by `POST /api/send`. The dashboard prompts for it on each submission. Without it, **all holders of `API_SECRET` can send**. Inbox, sent history, and **outbound mail settings** always require `API_SECRET`.
+3. Optionally run `npx wrangler secret put SEND_SECRET`. When present, this is the only credential accepted by `POST /api/send`. The dashboard prompts for it on each submission. Without it, **all holders of `API_SECRET` can send**. Inbox, sent history, and **outbound mail settings** always require `API_SECRET`. Treat that key as an administrator credential; any client holding it can now change outbound configuration. Do not share it with an untrusted client.
 4. To use Cloudflare Email Sending, add the top-level binding to `wrangler.toml`:
 
    ```toml
@@ -37,7 +37,7 @@ To disable sending, toggle **Enable outbound mail** off in the admin dashboard a
 
 ## Providers and security
 
-Credentials are encrypted in D1 (`enc:v1:...` using HKDF-SHA256 + AES-256-GCM with `CONFIG_ENCRYPTION_KEY`) and are never returned to the browser. `GET /api/mail/settings` reports only `hasSecret: true/false`. Leaving the secret input blank when updating a provider preserves its saved credential; changing the provider `type` requires entering a new credential.
+Credentials are encrypted in D1 (`enc:v1:...` using HKDF-SHA256 + AES-256-GCM with `CONFIG_ENCRYPTION_KEY`) and are never returned to the browser. `GET /api/mail/settings` reports only whether a saved credential is available. Leaving the secret input blank for the same provider name and type preserves its saved credential, including when changing its destination; changing the name or type requires a new credential. Change destinations only to trusted services.
 
 ### Resend
 
@@ -72,12 +72,13 @@ Protected by `API_SECRET` (never `SEND_SECRET`):
 | Endpoint | Result |
 | --- | --- |
 | `GET /api/mail/settings` | Current `enabled`, `rateLimit`, sanitized `providers` (with `hasSecret`), `routes`, `updatedAt`, and `capabilities` (`encryptionConfigured`, `cloudflareBinding`, `separateSecret`). |
-| `PUT /api/mail/settings` | Validates and atomically replaces outbound mail settings in D1. Omit `secret` (or pass `""`) on an existing provider of the same type to preserve its saved credential. Returns the updated sanitized view. |
+| `PUT /api/mail/settings` | Validates and atomically replaces outbound mail settings in D1 if the supplied `updatedAt` matches the last view (or `null` for initial setup). A stale revision returns `409`; reload before editing again. Omit `secret` (or pass `""`) only for the same provider name and type. Returns the updated sanitized view. |
 
 Example `PUT /api/mail/settings` payload:
 
 ```json
 {
+  "updatedAt": null,
   "enabled": true,
   "rateLimit": 10,
   "providers": {
@@ -128,7 +129,7 @@ To reply to a received message, pass its local `replyToId`; the Worker reads the
 - `429` means the rolling 60-second limit (`rateLimit`, default `10`, max `10000`) has been reached. Failed attempts count.
 - `502` with `failed` indicates a rejection or pre-submission failure. With `unknown`, check the upstream provider before resending. There is no automatic retry or fallback.
 
-Supply a unique `Idempotency-Key` (1–128 printable non-space ASCII characters) for each logical submission. Reuse it on network retries with the same content. The key remains reserved for the lifetime of its D1 record. An authenticated replay of the same message returns the original outcome even if the inbox original has been removed or sender settings have changed or been disabled. It never submits another email. A different payload or a submission in progress returns `409`; new sends still require an enabled, authorized sender. Interrupted attempts still pending after two minutes display as `unknown`.
+Supply a unique `Idempotency-Key` (1–128 printable non-space ASCII characters) for each logical submission. Reuse it on network retries with the same content. The key remains reserved for the lifetime of its D1 record. An authenticated replay of the same message returns the original outcome even if the inbox original has been removed or sender settings have changed or been disabled. It never submits another email. A different payload, a submission in progress, or a configuration change before reservation returns `409`; new sends still require an enabled, authorized sender. A configuration change cannot recall a submission that has already been reserved. Interrupted attempts still pending after two minutes display as `unknown`.
 
 | Endpoint | Result |
 | --- | --- |

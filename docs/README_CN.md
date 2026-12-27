@@ -106,7 +106,7 @@ npm run deploy
 
 默认只收信。发信通道、发件路由和限流已改为存放在 D1 中，通过管理后台 **设置 → Outbound mail settings** 可视化配置，不再读取旧的 `MAIL_PROVIDER` / `MAIL_CONFIG` 等环境变量。
 
-新建库用 `init.sql` 即可。从 003 升级须先按顺序各执行一次 004、005、006；已运行过 004/005 的库只需补跑 006。旧邮件和已有记录不删除。
+新建库用 `init.sql` 即可。从 003 升级须先按顺序各执行一次 004、005、006；跳过已运行过的迁移，不要重复执行 004/005 的 ALTER TABLE；已运行到 005 的库只需补跑 006。旧邮件和已有记录不删除。
 
 ```bash
 npx wrangler d1 execute temp_mail --remote --file=./schema/migration_004_outbound.sql
@@ -114,7 +114,7 @@ npx wrangler d1 execute temp_mail --remote --file=./schema/migration_005_mail_th
 npx wrangler d1 execute temp_mail --remote --file=./schema/migration_006_mail_settings.sql
 ```
 
-先配置加密主密钥（至少 16 位），用于将后台填写的 SMTP 密码 / Resend API Key / 自定义网关 Token 以 AES-256-GCM 加密后写入 D1：
+先配置强随机加密主密钥（至少 16 字符，推荐用 `openssl rand -hex 32` 生成），用于将后台填写的 SMTP 密码 / Resend API Key / 自定义网关 Token 以 AES-256-GCM 加密后写入 D1：
 
 ```bash
 npx wrangler secret put CONFIG_ENCRYPTION_KEY
@@ -123,9 +123,9 @@ npx wrangler secret put SEND_SECRET
 npm run deploy
 ```
 
-`SEND_SECRET` 可选。设置后只有该密钥能调用 `POST /api/send`，后台发信时会提示输入；未设置时沿用 `API_SECRET`。管理发信配置（`GET/PUT /api/mail/settings`）和查看收发件箱始终需要 `API_SECRET`。
+`SEND_SECRET` 可选。设置后只有该密钥能调用 `POST /api/send`，后台发信时会提示输入；未设置时沿用 `API_SECRET`。管理发信配置（`GET/PUT /api/mail/settings`）和查看收发件箱始终需要 `API_SECRET`。该密钥现在具有修改发信配置的管理员权限，不应交给不可信客户端。
 
-重新发布管理后台后，点击右上角设置按钮 → **Outbound mail settings**，添加渠道（SMTP / Resend / Custom HTTPS / Cloudflare EMAIL）和发件路由并开启开关保存即可。已保存的凭证不会回显到浏览器，编辑其他字段时留空即可保留原凭证；变更渠道类型时需重新输入凭证。
+重新发布管理后台后，点击右上角设置按钮 → **Outbound mail settings**，添加渠道（SMTP / Resend / Custom HTTPS / Cloudflare EMAIL）和发件路由并开启开关保存即可。已保存的凭证不会回显到浏览器。同名且同类型的渠道，留空可保留原凭证（包括有意修改 SMTP/HTTPS 目标）；变更渠道名称或类型时需重新输入凭证。请仅使用可信的目标。加密主密钥或 EMAIL 绑定失效时仍可停发，历史发件记录可查看。设置保存须带当前 `updatedAt`，首次为 null，发生并发冲突返回 409，刷新后重新编辑。
 
 [完整配置与接口说明](outbound.md) 包含安全说明、SSRF 限制、迁移步骤与多通道路由。完整地址优先于同域通配规则，子域名需单独配置，未匹配的发件地址会被拒绝。默认每分钟最多提交 10 封。发送记录含正文和收件人，保存在 D1。
 
@@ -154,7 +154,7 @@ npm run deploy
 | `to_address` | `string` | 否 | - | 按原有显示 To 头精确筛选，可能含显示名；与 `address` 不同。 |
 | `unread` | `boolean` | 否 | `false` | 仅查看未读邮件 (传 `1`, `true`, `yes`, 或 `on`) |
 
-新收件的 `receivedAt` 使用 Worker 接收时间，不信任发件人提供的 Date。历史时间不回填。增量拉取先取完时间窗口内的分页，再推进时间戳；建议保留短暂重叠，并按本地 `id` 去重，避免同一毫秒的记录丢失。列表和详情均返回 `messageId`、`inReplyTo`（缺失时 null）、`references`（缺失时为空数组）。
+新收件的 `receivedAt` 使用 Worker 接收时间，不信任发件人提供的 Date。历史时间不回填，不要让旧记录的未来日期推进时间水位超过当前时间。增量拉取先取完时间窗口内的分页，再推进时间戳；建议保留短暂重叠，并按本地 `id` 去重，避免同一毫秒的记录丢失。列表和详情均返回 `messageId`、`inReplyTo`（缺失时 null）、`references`（缺失时为空数组）。
 
 **响应示例：**
 ```json

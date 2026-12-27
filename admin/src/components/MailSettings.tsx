@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { getMailSettings, saveMailSettings } from "../api";
+import { getMailSettings, MailSettingsConflict, saveMailSettings } from "../api";
 import { useAppContext } from "../context";
 import type {
   MailProviderInput,
@@ -21,6 +21,7 @@ interface ProviderRow {
   secret: string;
   showSecret: boolean;
   hasSecret: boolean;
+  savedIdentity: string | null;
 }
 
 interface RouteRow {
@@ -29,27 +30,45 @@ interface RouteRow {
   provider: string;
 }
 
-function toProviderRows(settings: MailSettingsData): ProviderRow[] {
-  return Object.entries(settings.providers).map(([name, provider], index) => ({
-    key: `p-${index}-${name}`,
-    name,
-    type: provider.type,
-    host: provider.type === "smtp" ? provider.host : "",
-    port: provider.type === "smtp" ? String(provider.port) : "465",
-    security: provider.type === "smtp" ? provider.security : "tls",
-    username: provider.type === "smtp" ? provider.username : "",
-    endpoint: provider.type === "custom" ? provider.endpoint : "",
-    secret: "",
-    showSecret: false,
-    hasSecret: provider.hasSecret,
-  }));
+function identity(row: ProviderRow) {
+  return JSON.stringify([row.name.trim(), row.type]);
 }
 
-function toRouteRows(settings: MailSettingsData): RouteRow[] {
+function canKeepSecret(row: ProviderRow) {
+  return row.hasSecret && row.savedIdentity === identity(row);
+}
+
+function requiresSecret(row: ProviderRow) {
+  return row.type !== "cloudflare" && !canKeepSecret(row);
+}
+
+function toProviderRows(settings: MailSettingsData): ProviderRow[] {
+  return Object.entries(settings.providers).map(([name, provider], index) => {
+    const row: ProviderRow = {
+      key: `p-${index}-${name}`,
+      name,
+      type: provider.type,
+      host: provider.type === "smtp" ? provider.host : "",
+      port: provider.type === "smtp" ? String(provider.port) : "465",
+      security: provider.type === "smtp" ? provider.security : "tls",
+      username: provider.type === "smtp" ? provider.username : "",
+      endpoint: provider.type === "custom" ? provider.endpoint : "",
+      secret: "",
+      showSecret: false,
+      hasSecret: provider.hasSecret,
+      savedIdentity: null,
+    };
+    row.savedIdentity = identity(row);
+    return row;
+  });
+}
+
+function toRouteRows(settings: MailSettingsData, providers: ProviderRow[]): RouteRow[] {
   return Object.entries(settings.routes).map(([pattern, provider], index) => ({
     key: `r-${index}-${pattern}`,
     pattern,
-    provider,
+    // Routes point to an immutable UI key, not a name being edited.
+    provider: providers.find((row) => row.name === provider)?.key ?? "",
   }));
 }
 
@@ -68,6 +87,8 @@ export default function MailSettings({
   const [formError, setFormError] = useState("");
   const [savedNotice, setSavedNotice] = useState("");
   const [reloadVersion, setReloadVersion] = useState(0);
+  const [updatedAt, setUpdatedAt] = useState<string | null>(null);
+  const [conflict, setConflict] = useState(false);
 
   const [enabled, setEnabled] = useState(false);
   const [rateLimit, setRateLimit] = useState("10");
@@ -80,9 +101,13 @@ export default function MailSettings({
   function applySettings(data: MailSettingsData) {
     setEnabled(data.enabled);
     setRateLimit(String(data.rateLimit));
-    setProviders(toProviderRows(data));
-    setRoutes(toRouteRows(data));
+    const rows = toProviderRows(data);
+    setProviders(rows);
+    setRoutes(toRouteRows(data, rows));
     setCapabilities(data.capabilities);
+    setUpdatedAt(data.updatedAt);
+    setConflict(false);
+    setFormError("");
   }
 
   useEffect(() => {
@@ -107,14 +132,19 @@ export default function MailSettings({
     return () => controller.abort();
   }, [apiBaseUrl, apiSecret, reloadVersion]);
 
-  const providerNames = providers
-    .map((item) => item.name.trim())
-    .filter(Boolean);
+  const providerOptions = providers.filter((item) => item.name.trim());
 
   function updateProvider(key: string, patch: Partial<ProviderRow>) {
     setSavedNotice("");
     setProviders((prev) =>
-      prev.map((row) => (row.key === key ? { ...row, ...patch } : row)),
+      prev.map((row) => {
+        if (row.key !== key) return row;
+        const next = { ...row, ...patch };
+        // Changing the provider's name or type creates a new credential slot.
+        return identity(next) === identity(row)
+          ? next
+          : { ...next, secret: "", showSecret: false };
+      }),
     );
   }
 
@@ -136,20 +166,19 @@ export default function MailSettings({
         secret: "",
         showSecret: false,
         hasSecret: false,
+        savedIdentity: null,
       },
     ]);
   }
 
-  function removeProvider(key: string, name: string) {
+  function removeProvider(key: string) {
     setSavedNotice("");
     setProviders((prev) => prev.filter((row) => row.key !== key));
-    if (name.trim()) {
-      setRoutes((prev) =>
-        prev.map((route) =>
-          route.provider === name.trim() ? { ...route, provider: "" } : route,
-        ),
-      );
-    }
+    setRoutes((prev) =>
+      prev.map((route) =>
+        route.provider === key ? { ...route, provider: "" } : route,
+      ),
+    );
   }
 
   function updateRoute(key: string, patch: Partial<RouteRow>) {
@@ -167,7 +196,7 @@ export default function MailSettings({
       {
         key: `new-r-${id}`,
         pattern: "",
-        provider: providerNames[0] ?? "",
+        provider: providerOptions[0]?.key ?? "",
       },
     ]);
   }
@@ -179,7 +208,7 @@ export default function MailSettings({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (saving) return;
+    if (saving || conflict) return;
     setFormError("");
     setSavedNotice("");
 
@@ -196,7 +225,7 @@ export default function MailSettings({
     const providerPayload: Record<string, MailProviderInput> = {};
     for (const row of providers) {
       const name = row.name.trim();
-      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) {
+      if (name === "__proto__" || !/^[a-zA-Z0-9_-]{1,64}$/.test(name)) {
         setFormError(
           `Invalid provider name "${row.name || "(empty)"}". Use letters, digits, "-" or "_".`,
         );
@@ -206,7 +235,7 @@ export default function MailSettings({
         setFormError(`Duplicate provider name "${name}".`);
         return;
       }
-      if (row.type !== "cloudflare" && !row.hasSecret && !row.secret) {
+      if (requiresSecret(row) && !row.secret) {
         setFormError(`Enter a secret/password for provider "${name}".`);
         return;
       }
@@ -269,11 +298,12 @@ export default function MailSettings({
         setFormError(`Duplicate sender route "${pattern}".`);
         return;
       }
-      if (!row.provider || !Object.hasOwn(providerPayload, row.provider)) {
+      const target = providers.find((provider) => provider.key === row.provider)?.name.trim();
+      if (!target || !Object.hasOwn(providerPayload, target)) {
         setFormError(`Choose a valid provider for route "${pattern}".`);
         return;
       }
-      routePayload[pattern] = row.provider;
+      routePayload[pattern] = target;
     }
 
     if (enabled && Object.keys(routePayload).length === 0) {
@@ -285,6 +315,7 @@ export default function MailSettings({
     try {
       const updated = await saveMailSettings(apiBaseUrl, apiSecret, {
         enabled,
+        updatedAt,
         rateLimit: parsedLimit,
         providers: providerPayload,
         routes: routePayload,
@@ -293,6 +324,7 @@ export default function MailSettings({
       setSavedNotice("Settings saved.");
       onSaved();
     } catch (err) {
+      if (err instanceof MailSettingsConflict) setConflict(true);
       setFormError(
         err instanceof Error
           ? err.message
@@ -428,20 +460,9 @@ export default function MailSettings({
                             spellCheck={false}
                             placeholder="smtp_main"
                             value={row.name}
-                            onChange={(event) => {
-                              const oldName = row.name.trim();
-                              const nextName = event.target.value;
-                              updateProvider(row.key, { name: nextName });
-                              if (oldName && oldName !== nextName.trim()) {
-                                setRoutes((prev) =>
-                                  prev.map((route) =>
-                                    route.provider === oldName
-                                      ? { ...route, provider: nextName.trim() }
-                                      : route,
-                                  ),
-                                );
-                              }
-                            }}
+                            onChange={(event) =>
+                              updateProvider(row.key, { name: event.target.value })
+                            }
                           />
                         </label>
                         <label>
@@ -453,7 +474,6 @@ export default function MailSettings({
                                 .value as ProviderType;
                               updateProvider(row.key, {
                                 type: nextType,
-                                hasSecret: false,
                                 secret: "",
                               });
                             }}
@@ -477,7 +497,7 @@ export default function MailSettings({
                           className="icon-button delete-button"
                           aria-label={`Remove provider ${row.name}`}
                           title="Remove provider"
-                          onClick={() => removeProvider(row.key, row.name)}
+                          onClick={() => removeProvider(row.key)}
                         >
                           <Icon name="trash" size={16} />
                         </button>
@@ -588,19 +608,22 @@ export default function MailSettings({
                               : row.type === "resend"
                                 ? "Resend API key"
                                 : "Bearer token"}
-                            {row.hasSecret && (
+                            {canKeepSecret(row) && (
                               <span className="saved-pill">Saved</span>
                             )}
+                            {row.hasSecret && !canKeepSecret(row) && (
+                                <span className="saved-pill">Re-enter credential</span>
+                              )}
                           </span>
                           <div className="secret-input-row">
                             <input
                               type={row.showSecret ? "text" : "password"}
                               autoComplete="new-password"
-                              required={!row.hasSecret}
+                              required={requiresSecret(row)}
                               placeholder={
-                                row.hasSecret
-                                  ? "Leave blank to keep saved credential"
-                                  : "Enter credential"
+                                requiresSecret(row)
+                                  ? "Enter credential for this provider"
+                                  : "Leave blank to keep saved credential"
                               }
                               value={row.secret}
                               onChange={(event) =>
@@ -646,7 +669,7 @@ export default function MailSettings({
                   type="button"
                   className="button"
                   onClick={addRoute}
-                  disabled={providerNames.length === 0}
+                  disabled={providerOptions.length === 0}
                 >
                   <Icon name="plus" size={15} /> Add route
                 </button>
@@ -681,9 +704,9 @@ export default function MailSettings({
                         <option value="" disabled>
                           Select provider
                         </option>
-                        {providerNames.map((name) => (
-                          <option key={name} value={name}>
-                            {name}
+                        {providerOptions.map((provider) => (
+                          <option key={provider.key} value={provider.key}>
+                            {provider.name.trim()}
                           </option>
                         ))}
                       </select>
@@ -707,6 +730,18 @@ export default function MailSettings({
             <div className="inline-error" role="alert">
               <Icon name="info" size={16} />
               <span>{formError}</span>
+              {conflict && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => {
+                    setSavedNotice("");
+                    setReloadVersion((version) => version + 1);
+                  }}
+                >
+                  Reload settings (discard edits)
+                </button>
+              )}
             </div>
           )}
 
@@ -719,7 +754,7 @@ export default function MailSettings({
             >
               Close
             </button>
-            <button className="button primary" disabled={saving}>
+            <button className="button primary" disabled={saving || conflict}>
               {saving ? "Saving…" : "Save settings"}
             </button>
           </div>

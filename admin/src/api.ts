@@ -39,6 +39,7 @@ async function request(
 
 export interface FetchEmailsParams {
   pageSize: number;
+  page?: number;
   cursor?: string | null;
   toAddress?: string;
   unreadOnly?: boolean;
@@ -52,6 +53,7 @@ export async function fetchEmails(
   secret: string,
   {
     pageSize,
+    page = 1,
     cursor,
     toAddress,
     unreadOnly,
@@ -65,6 +67,7 @@ export async function fetchEmails(
     includeTotal: includeTotal ? "1" : "0",
   });
   if (cursor) params.set("cursor", cursor);
+  else if (page > 1) params.set("page", String(page));
   if (toAddress) params.set("to_address", toAddress);
   if (unreadOnly) params.set("unread", "1");
   if (since) params.set("since", since);
@@ -146,11 +149,20 @@ export async function sentPage(
   secret: string,
   cursor: string | null,
   signal: AbortSignal,
+  page = 1,
 ): Promise<SentPage> {
-  const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
-  return (
-    await request(baseUrl, secret, `/api/sent${query}`, { signal })
-  ).json();
+  const query = cursor
+    ? `?cursor=${encodeURIComponent(cursor)}`
+    : page > 1 ? `?page=${page}` : "";
+  const res = await fetch(`${baseUrl}/api/sent${query}`, {
+    headers: { Authorization: `Bearer ${secret}` },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+  });
+  if (res.status === 403 || res.status === 404) {
+    throw new Error("Sent history is not available on this Worker. Upgrade the Worker and apply its migrations.");
+  }
+  if (!res.ok) throw new Error("Couldn’t load sent messages.");
+  return res.json();
 }
 
 export async function sentDetail(
@@ -195,6 +207,8 @@ export async function getMailSettings(
   return res.json();
 }
 
+export class MailSettingsConflict extends Error {}
+
 export async function saveMailSettings(
   baseUrl: string,
   secret: string,
@@ -209,6 +223,7 @@ export async function saveMailSettings(
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(20000),
   });
+  if (res.status === 409) throw new MailSettingsConflict(await settingsError(res));
   if (!res.ok) throw new Error(await settingsError(res));
   return res.json();
 }

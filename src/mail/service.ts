@@ -1,7 +1,6 @@
 import { decodeCursor, encodeCursor } from '../cursor';
 import {
   getMailSettingsView,
-  hasSavedMailSettings,
   loadMailConfig,
   saveMailSettings,
   type ResolvedMailConfig,
@@ -115,6 +114,7 @@ async function threadHeaders(db: D1Database, id: string) {
 type Attempt = Receipt & { id: string; message: string; status: 'sending' | 'accepted' | 'failed' | 'unknown' };
 const noReceipt: Receipt = { providerId: null, messageId: null };
 const idsColumn = 'provider_id AS providerId, message_id AS messageId';
+const legacyIdsColumn = 'provider_id AS providerId, NULL AS messageId';
 
 // A disconnected Worker may be interrupted after the provider accepts DATA.
 // An expired reservation is never released for another send.
@@ -173,7 +173,7 @@ async function send(request: Request, env: MailEnv) {
       if (/no such table:\s*sent_emails\b/i.test(error.message)) return;
       // 004 receipts are safe to read while awaiting 005, without inventing a header ID.
       if (!/no such column:\s*message_id\b/i.test(error.message)) throw error;
-      prior = await lookup('provider_id AS providerId, NULL AS messageId');
+      prior = await lookup(legacyIdsColumn);
     }
     if (!prior) return;
     const saved = JSON.parse(prior.message);
@@ -205,13 +205,15 @@ async function send(request: Request, env: MailEnv) {
   const id = crypto.randomUUID();
   const payload = JSON.stringify({ ...message, replyToId });
   const now = Date.now();
-  // Reserve before external I/O. The unique key and rolling limit are checked
-  // in the same SQLite statement, including for simultaneous submissions.
+  // Reserve before external I/O. Check the same enabled configuration revision
+  // that authorized this send, together with the unique key and rolling limit.
+  // An admin may disable or edit routing while we await the message body.
   const reserved = await db
     .prepare(
       `INSERT INTO sent_emails (id, request_key, provider, message, status, created_at, message_id)
      SELECT ?, ?, ?, ?, 'sending', ?, NULL
-     WHERE (SELECT count(*) FROM sent_emails WHERE created_at > ?) < ?
+     WHERE EXISTS(SELECT 1 FROM mail_settings WHERE id = 1 AND enabled = 1 AND updated_at = ?)
+       AND (SELECT count(*) FROM sent_emails WHERE created_at > ?) < ?
      ON CONFLICT(request_key) DO NOTHING`,
     )
     .bind(
@@ -220,6 +222,7 @@ async function send(request: Request, env: MailEnv) {
       route.name,
       payload,
       new Date(now).toISOString(),
+      config.updatedAt,
       new Date(now - 60000).toISOString(),
       config.limit,
     )
@@ -227,6 +230,13 @@ async function send(request: Request, env: MailEnv) {
   if (!reserved.meta.changes) {
     const previous = await replay();
     if (previous) return previous;
+    const current = await db
+      .prepare('SELECT enabled, updated_at FROM mail_settings WHERE id = 1')
+      .first<{ enabled: number; updated_at: string }>();
+    if (!current?.enabled) throw new MailError(403, 'Sending is disabled.');
+    if (current.updated_at !== config.updatedAt) {
+      throw new MailError(409, 'Mail settings changed. Retry the original request.');
+    }
     throw new MailError(429, 'Sending limit reached. Wait one minute.');
   }
 
@@ -255,12 +265,31 @@ async function send(request: Request, env: MailEnv) {
   return result(id, status, receipt);
 }
 
+// History does not depend on a configured/enabled provider. A database that
+// still uses migration 004 can return its receipt IDs without inventing an RFC
+// Message-ID. Only a database with no outbound table is receive-only.
+async function withHistoryColumns<T>(query: (columns: string) => Promise<T>): Promise<T> {
+  try {
+    try {
+      return await query(idsColumn);
+    } catch (error) {
+      if (!(error instanceof Error) || !/no such column:\s*message_id\b/i.test(error.message)) throw error;
+      return await query(legacyIdsColumn);
+    }
+  } catch (error) {
+    if (error instanceof Error && /no such table:\s*sent_emails\b/i.test(error.message)) {
+      throw new MailError(403, 'Sent history is unavailable. Apply outbound mail migrations.');
+    }
+    throw error;
+  }
+}
+
 async function history(db: D1Database, url: URL, id?: string) {
   if (id) {
-    const row = await db
-      .prepare(`SELECT id, ${statusColumn}, ${idsColumn}, created_at AS createdAt, message FROM sent_emails WHERE id = ?`)
+    const row = await withHistoryColumns((columns) => db
+      .prepare(`SELECT id, ${statusColumn}, ${columns}, created_at AS createdAt, message FROM sent_emails WHERE id = ?`)
       .bind(id)
-      .first<Attempt & { createdAt: string }>();
+      .first<Attempt & { createdAt: string }>());
     if (!row) throw new MailError(404, 'Sent message not found.');
     return { ...row, message: JSON.parse(row.message) };
   }
@@ -286,14 +315,14 @@ async function history(db: D1Database, url: URL, id?: string) {
   }
   const filter = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
   const pagination = cursor ? 'LIMIT 21' : 'LIMIT 21 OFFSET ?';
-  const rows = await db
+  const rows = await withHistoryColumns((columns) => db
     .prepare(
-      `SELECT rowid AS _rowid, id, ${statusColumn}, ${idsColumn}, created_at AS createdAt, json_extract(message, '$.from') AS sender,
+      `SELECT rowid AS _rowid, id, ${statusColumn}, ${columns}, created_at AS createdAt, json_extract(message, '$.from') AS sender,
        json_extract(message, '$.to') AS recipients, json_extract(message, '$.subject') AS subject
      FROM sent_emails${filter} ORDER BY created_at DESC, rowid DESC ${pagination}`,
     )
     .bind(...params, ...(cursor ? [] : [(page - 1) * 20]))
-    .all<{ _rowid: number; createdAt: string; recipients: string }>();
+    .all<{ _rowid: number; createdAt: string; recipients: string }>());
   const hasMore = rows.results.length > 20;
   const pageRows = rows.results.slice(0, 20);
   const lastRow = pageRows.at(-1);
@@ -317,9 +346,6 @@ export async function handleMail(request: Request, env: MailEnv, url: URL, path:
       }
     }
     if (request.method === 'GET' && (path === '/api/sent' || path.startsWith('/api/sent/'))) {
-      if (!(await hasSavedMailSettings(env.DB))) {
-        throw new MailError(403, 'Sending is disabled.');
-      }
       return { code: 200, body: await history(env.DB, url, path.split('/')[3]) };
     }
     if (request.method === 'GET' && path === '/api/mail/config') {

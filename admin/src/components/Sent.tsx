@@ -63,25 +63,27 @@ export default function Sent({
   const [pageIndex, setPageIndex] = useState(0);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [result, setResult] = useState<SentPage>();
-  const [error, setError] = useState(false);
+  const [error, setError] = useState("");
   const [selected, setSelected] = useState<SentItem>();
   const [version, setVersion] = useState(0);
   const currentCursor = cursors[pageIndex] ?? null;
   const requestKey = `${pageIndex}:${currentCursor ?? ""}:${version}`;
   useEffect(() => {
     const controller = new AbortController();
-    sentPage(apiBaseUrl, apiSecret, currentCursor, controller.signal)
+    sentPage(apiBaseUrl, apiSecret, currentCursor, controller.signal, pageIndex + 1)
       .then((data) => {
         if (controller.signal.aborted) return;
         setResult(data);
         setLoadedKey(requestKey);
-        setError(false);
+        setError("");
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setError(true);
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : "Couldn’t load sent messages.");
+        }
       });
     return () => controller.abort();
-  }, [apiBaseUrl, apiSecret, currentCursor, requestKey]);
+  }, [apiBaseUrl, apiSecret, currentCursor, pageIndex, requestKey]);
 
   return (
     <Modal title="Sent" className="mail-dialog" onClose={onClose}>
@@ -108,7 +110,7 @@ export default function Sent({
           </p>
           {error ? (
             <div className="inline-error" role="alert">
-              Couldn’t load sent messages.
+              {error}
             </div>
           ) : loadedKey !== requestKey || !result ? (
             <p role="status">Loading…</p>
@@ -137,7 +139,7 @@ export default function Sent({
               className="icon-button"
               aria-label="Refresh sent"
               onClick={() => {
-                setError(false);
+                setError("");
                 setVersion(version + 1);
               }}
             >
@@ -145,7 +147,7 @@ export default function Sent({
             </button>
             <button
               className="button"
-              disabled={pageIndex === 0 || error}
+              disabled={pageIndex === 0 || !!error}
               onClick={() => setPageIndex(pageIndex - 1)}
             >
               Previous
@@ -154,13 +156,12 @@ export default function Sent({
               className="button"
               disabled={
                 !result?.hasMore ||
-                !result.nextCursor ||
                 loadedKey !== requestKey ||
-                error
+                !!error
               }
               onClick={() => {
-                if (!result?.nextCursor) return;
-                const next = result.nextCursor;
+                if (!result?.hasMore) return;
+                const next = result.nextCursor ?? null;
                 setCursors((prev) => [...prev.slice(0, pageIndex + 1), next]);
                 setPageIndex(pageIndex + 1);
               }}
