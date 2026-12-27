@@ -4,6 +4,7 @@ import { extractVerificationInfo } from './verification';
 import { handleMail } from './mail/service';
 import type { MailEnv } from './mail/types';
 import { isMessageId, parseReferences, withParent } from './mail/threading';
+import { decodeCursor, encodeCursor } from './cursor';
 
 interface Env extends MailEnv {
   APP_NAME?: string;
@@ -86,8 +87,12 @@ export default {
         return json({ error: 'Unauthorized' }, 401, request);
       }
 
-      if (sending || (request.method === 'GET' &&
-          (pathname === '/api/mail/config' || /^\/api\/sent(?:\/[^/]+)?$/.test(pathname)))) {
+      if (
+        sending ||
+        ((request.method === 'GET' || request.method === 'PUT') && pathname === '/api/mail/settings') ||
+        (request.method === 'GET' &&
+          (pathname === '/api/mail/config' || /^\/api\/sent(?:\/[^/]+)?$/.test(pathname)))
+      ) {
         const { body, code } = await handleMail(request, env, url, pathname);
         return json(body, code, request);
       }
@@ -173,19 +178,42 @@ function normalizeIncomingEmail(message: ForwardableEmailMessage, parsed: Email)
 }
 
 async function handleListEmails(request: Request, env: Env, url: URL): Promise<Response> {
-  const page = clampInteger(url.searchParams.get('page'), 1, 1);
+  const pageParam = url.searchParams.get('page');
+  const cursorParam = url.searchParams.get('cursor');
+  const includeTotalParam = url.searchParams.get('includeTotal');
+
+  const page = clampInteger(pageParam, 1, 1);
   const pageSize = clampInteger(url.searchParams.get('pageSize'), 20, 1, 100);
-  const offset = (page - 1) * pageSize;
+  const cursor = cursorParam === null ? null : decodeCursor(cursorParam);
+  if (cursorParam !== null && !cursor) {
+    return json({ error: 'Invalid cursor.' }, 400, request);
+  }
+  if (cursor && pageParam !== null && page > 1) {
+    return json({ error: 'Use either cursor or page, not both.' }, 400, request);
+  }
+
+  let includeTotal: boolean;
+  if (includeTotalParam !== null) {
+    const parsed = parseOptionalBoolean(includeTotalParam);
+    if (parsed === null) {
+      return json({ error: 'Invalid includeTotal flag.' }, 400, request);
+    }
+    includeTotal = parsed;
+  } else {
+    includeTotal = cursor === null;
+  }
+
+  const offset = cursor ? 0 : (page - 1) * pageSize;
   const toAddress = url.searchParams.get('to_address')?.trim();
   const address = url.searchParams.get('address')?.trim().toLowerCase();
   const since = url.searchParams.get('since');
   const unreadOnly = parseBooleanFlag(url.searchParams.get('unread'));
-  const whereClauses: string[] = [];
-  const whereParams: Array<string | number> = [];
+  const baseWhereClauses: string[] = [];
+  const baseWhereParams: Array<string | number> = [];
 
   if (toAddress) {
-    whereClauses.push(`to_address = ?${whereParams.length + 1}`);
-    whereParams.push(toAddress);
+    baseWhereClauses.push(`to_address = ?${baseWhereParams.length + 1}`);
+    baseWhereParams.push(toAddress);
   }
 
   if (address !== undefined) {
@@ -193,60 +221,84 @@ async function handleListEmails(request: Request, env: Env, url: URL): Promise<R
     if (!address || address.length > 254 || !/^[^\s@<>\x00-\x1f\x7f]+@[^\s@<>\x00-\x1f\x7f]+$/.test(address)) {
       return json({ error: 'address must be a bare envelope email address.' }, 400, request);
     }
-    whereClauses.push(`address COLLATE NOCASE = ?${whereParams.length + 1}`);
-    whereParams.push(address);
+    baseWhereClauses.push(`address COLLATE NOCASE = ?${baseWhereParams.length + 1}`);
+    baseWhereParams.push(address);
   }
 
   if (since !== null) {
     const timestamp = parseSince(since);
     if (!timestamp) return json({ error: 'since must be an ISO timestamp with a time zone.' }, 400, request);
-    whereClauses.push(`received_at > ?${whereParams.length + 1}`);
-    whereParams.push(timestamp);
+    baseWhereClauses.push(`received_at > ?${baseWhereParams.length + 1}`);
+    baseWhereParams.push(timestamp);
   }
 
   if (unreadOnly) {
-    whereClauses.push(`is_read = ?${whereParams.length + 1}`);
-    whereParams.push(0);
+    baseWhereClauses.push(`is_read = ?${baseWhereParams.length + 1}`);
+    baseWhereParams.push(0);
   }
 
-  const whereSql = whereClauses.length ? `WHERE ${whereClauses.join(' AND ')}` : '';
-  const limitParamIndex = whereParams.length + 1;
-  const offsetParamIndex = whereParams.length + 2;
+  const listWhereClauses = [...baseWhereClauses];
+  const listWhereParams = [...baseWhereParams];
+  if (cursor) {
+    const ts1 = listWhereParams.length + 1;
+    const ts2 = listWhereParams.length + 2;
+    const rid = listWhereParams.length + 3;
+    listWhereClauses.push(`received_at <= ?${ts1} AND (received_at < ?${ts2} OR rowid > ?${rid})`);
+    listWhereParams.push(cursor.timestamp, cursor.timestamp, cursor.rowid);
+  }
+
+  const baseWhereSql = baseWhereClauses.length ? `WHERE ${baseWhereClauses.join(' AND ')}` : '';
+  const listWhereSql = listWhereClauses.length ? `WHERE ${listWhereClauses.join(' AND ')}` : '';
+  const limitParamIndex = listWhereParams.length + 1;
+  const paginationSql = cursor
+    ? `LIMIT ?${limitParamIndex}`
+    : `LIMIT ?${limitParamIndex} OFFSET ?${limitParamIndex + 1}`;
+  const paginationParams = cursor ? [pageSize + 1] : [pageSize + 1, offset];
 
   const rowsResult = await withThreadColumns((extras) => env.DB
     .prepare(
-      `SELECT id, address, to_address, sender, subject, received_at, is_read, verification_code, verification_link${extras.map((key) => ', ' + key).join('')}
+      `SELECT rowid AS _rowid, id, address, to_address, sender, subject, received_at, is_read, verification_code, verification_link${extras.map((key) => ', ' + key).join('')}
        FROM emails
-       ${whereSql}
+       ${listWhereSql}
        ORDER BY received_at DESC, rowid ASC
-       LIMIT ?${limitParamIndex} OFFSET ?${offsetParamIndex}`
+       ${paginationSql}`
     )
-    .bind(...whereParams, pageSize + 1, offset)
-    .all<Omit<EmailRecord, 'text_body' | 'html_body'>>());
+    .bind(...listWhereParams, ...paginationParams)
+    .all<Omit<EmailRecord, 'text_body' | 'html_body'> & { _rowid: number }>());
 
   const fetchedRows = rowsResult.results ?? [];
   const hasMore = fetchedRows.length > pageSize;
   const pageRows = hasMore ? fetchedRows.slice(0, pageSize) : fetchedRows;
+  const lastRow = pageRows.at(-1);
+  const nextCursor = hasMore && lastRow ? encodeCursor(lastRow.received_at, lastRow._rowid) : null;
 
-  let total: number;
-  if (!hasMore && (offset === 0 || pageRows.length > 0)) {
+  let total: number | null;
+  let totalPages: number | null;
+  if (!hasMore && !cursor && (offset === 0 || pageRows.length > 0)) {
     total = offset + pageRows.length;
-  } else {
+    totalPages = total === 0 ? 0 : Math.ceil(total / pageSize);
+  } else if (includeTotal) {
     const countResult = await env.DB
-      .prepare(`SELECT COUNT(*) AS total FROM emails ${whereSql}`)
-      .bind(...whereParams)
+      .prepare(`SELECT COUNT(*) AS total FROM emails ${baseWhereSql}`)
+      .bind(...baseWhereParams)
       .first<{ total: number | string }>();
     total = Number(countResult?.total ?? 0);
+    totalPages = total === 0 ? 0 : Math.ceil(total / pageSize);
+  } else {
+    total = null;
+    totalPages = null;
   }
 
   const items = pageRows.map(mapListItem);
 
   return json(
     {
-      page,
+      page: cursor ? null : page,
       pageSize,
       total,
-      totalPages: total === 0 ? 0 : Math.ceil(total / pageSize),
+      totalPages,
+      hasMore,
+      nextCursor,
       items,
     },
     200,
@@ -386,6 +438,17 @@ function parseBooleanFlag(value: string | null): boolean {
   return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on';
 }
 
+function parseOptionalBoolean(value: string): boolean | null {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on') {
+    return true;
+  }
+  if (normalized === '0' || normalized === 'false' || normalized === 'no' || normalized === 'off') {
+    return false;
+  }
+  return null;
+}
+
 const credentialEncoder = new TextEncoder();
 async function isAuthorized(request: Request, secret: string | undefined): Promise<boolean> {
   if (!secret) return false;
@@ -418,7 +481,7 @@ function corsHeaders(request: Request): HeadersInit {
   const origin = request.headers.get('origin') ?? '*';
   return {
     'access-control-allow-origin': origin,
-    'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'access-control-allow-headers': 'Content-Type, Authorization, x-api-key, Idempotency-Key',
     'access-control-max-age': '86400',
     vary: 'Origin',

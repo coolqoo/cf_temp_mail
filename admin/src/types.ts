@@ -15,10 +15,12 @@ export interface Email {
 
 export interface EmailPage {
   items: Email[];
-  total: number;
-  page: number;
+  total: number | null;
+  page: number | null;
   pageSize: number;
-  totalPages: number;
+  totalPages: number | null;
+  hasMore?: boolean;
+  nextCursor?: string | null;
 }
 
 export interface MailConfig {
@@ -46,6 +48,55 @@ export interface SentItem {
 
 export interface SentPage {
   items: SentItem[];
-  page: number;
+  page: number | null;
   hasMore: boolean;
+  nextCursor?: string | null;
+}
+
+export type ProviderType = "smtp" | "resend" | "custom" | "cloudflare";
+
+export type MailProviderView =
+  | { type: "resend"; hasSecret: boolean }
+  | {
+      type: "smtp";
+      host: string;
+      port: number;
+      security: "tls" | "starttls";
+      username: string;
+      hasSecret: boolean;
+    }
+  | { type: "custom"; endpoint: string; hasSecret: boolean }
+  | { type: "cloudflare"; hasSecret: false };
+
+export type MailProviderInput =
+  | { type: "resend"; secret?: string }
+  | {
+      type: "smtp";
+      host: string;
+      port: number;
+      security: "tls" | "starttls";
+      username: string;
+      secret?: string;
+    }
+  | { type: "custom"; endpoint: string; secret?: string }
+  | { type: "cloudflare" };
+
+export interface MailSettings {
+  enabled: boolean;
+  rateLimit: number;
+  providers: Record<string, MailProviderView>;
+  routes: Record<string, string>;
+  updatedAt: string | null;
+  capabilities: {
+    encryptionConfigured: boolean;
+    cloudflareBinding: boolean;
+    separateSecret: boolean;
+  };
+}
+
+export interface MailSettingsPayload {
+  enabled: boolean;
+  rateLimit: number;
+  providers: Record<string, MailProviderInput>;
+  routes: Record<string, string>;
 }

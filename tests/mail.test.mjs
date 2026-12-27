@@ -2,12 +2,13 @@ import PostalMime from 'postal-mime';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { execute, fixture, schema } from './worker.mjs';
+import { configureMail, execute, fixture, schema } from './worker.mjs';
 
-const settings = {
-  MAIL_PROVIDER: 'resend',
-  MAIL_FROM_DOMAIN: 'example.com',
-  RESEND_API_KEY: 'resend-test',
+const resendSettings = {
+  enabled: true,
+  rateLimit: 10,
+  providers: { default: { type: 'resend', secret: 'resend-test' } },
+  routes: { '*@example.com': 'default' },
 };
 const message = {
   from: 'shop@example.com',
@@ -16,9 +17,10 @@ const message = {
   text: 'Thanks!',
 };
 
-async function setup(t, ...args) {
-  const app = await fixture(...args);
+async function setup(t, bindings = {}, init = schema, mailSettings) {
+  const app = await fixture(bindings, init);
   t.after(() => app.mf.dispose());
+  if (mailSettings) await configureMail(app.api, mailSettings);
   return app;
 }
 
@@ -30,6 +32,7 @@ test('disabled by default and inbox survives migration from an old database', as
   const { db, send, api, calls } = await setup(t, {}, old);
   assert.equal((await send(message)).status, 403);
   assert.deepEqual((await (await api('/api/mail/config')).json()).senders, []);
+  assert.equal((await api('/api/mail/settings')).status, 503);
   assert.equal(
     (await api('/fixture/incoming', { method: 'POST', body: 'Subject: Hello\r\n\r\nBody' })).status,
     200,
@@ -43,31 +46,45 @@ test('disabled by default and inbox survives migration from an old database', as
   assert.equal(migrated.id, list.items[0].id);
   assert.equal(migrated.messageId, null);
   assert.deepEqual(migrated.references, []);
+  await execute(db, await readFile('schema/migration_006_mail_settings.sql', 'utf8'));
+  const settings = await (await api('/api/mail/settings')).json();
+  assert.equal(settings.enabled, false);
+  assert.equal(settings.rateLimit, 10);
+  assert.deepEqual(settings.providers, {});
+  assert.deepEqual(settings.routes, {});
+  assert.equal(settings.capabilities.encryptionConfigured, true);
   assert.equal(calls.length, 0);
 });
 
 test('separate send key, CORS, exact route precedence, wildcard and Cloudflare binding', async (t) => {
-  const config = {
-    providers: {
-      special: { type: 'custom', endpoint: 'https://gateway.test/send', tokenSecret: 'GATEWAY_TOKEN' },
-      common: { type: 'resend', apiKeySecret: 'RESEND_ALT' },
-      native: { type: 'cloudflare' },
+  const { send, api, calls, db } = await setup(
+    t,
+    { SEND_SECRET: 'sender' },
+    schema,
+    {
+      enabled: true,
+      rateLimit: 10,
+      providers: {
+        special: { type: 'custom', endpoint: 'https://gateway.test/send', secret: 'custom-key' },
+        common: { type: 'resend', secret: 'key' },
+        native: { type: 'cloudflare' },
+      },
+      routes: {
+        '*@example.com': 'common',
+        'shop@example.com': 'special',
+        'info@example.net': 'native',
+      },
     },
-    routes: { '*@example.com': 'common', 'shop@example.com': 'special', 'info@example.net': 'native' },
-  };
-  const { send, api, calls, db } = await setup(t, {
-    MAIL_CONFIG: JSON.stringify(config),
-    RESEND_ALT: 'key',
-    GATEWAY_TOKEN: 'custom-key',
-    SEND_SECRET: 'sender',
-  });
+  );
   const options = await api('/api/send', { method: 'OPTIONS' });
   assert.match(options.headers.get('access-control-allow-methods'), /POST/);
+  assert.match(options.headers.get('access-control-allow-methods'), /PUT/);
   assert.match(options.headers.get('access-control-allow-headers'), /Idempotency-Key/);
   assert.equal((await api('/api/send', { method: 'POST' })).status, 401);
   assert.equal((await api('/api/sent', { token: 'sender' })).status, 401);
+  assert.equal((await api('/api/mail/settings', { token: 'sender' })).status, 401);
   assert.deepEqual(await (await api('/api/mail/config')).json(), {
-    senders: Object.keys(config.routes),
+    senders: ['*@example.com', 'shop@example.com', 'info@example.net'],
     separateSecret: true,
   });
   const post = (from) => send({ ...message, from, replyTo: 'help@example.com' }, null, 'sender');
@@ -89,7 +106,7 @@ test('separate send key, CORS, exact route precedence, wildcard and Cloudflare b
 });
 
 test('reply uses trusted thread headers, history is separate and paginated', async (t) => {
-  const { api, send, calls } = await setup(t, settings);
+  const { api, send, calls } = await setup(t, {}, schema, resendSettings);
   const raw = [
     'From: Alice <alice@example.org>',
     'Reply-To: Sales <sales@example.org>',
@@ -126,7 +143,12 @@ test('reply uses trusted thread headers, history is separate and paginated', asy
 });
 
 test('reject invalid messages, injection, unconfigured senders and oversized requests before sending', async (t) => {
-  const { send, calls } = await setup(t, { ...settings, MAIL_FROM_DOMAIN: '', MAIL_FROM: message.from });
+  const { send, calls } = await setup(t, {}, schema, {
+    enabled: true,
+    rateLimit: 10,
+    providers: { default: { type: 'resend', secret: 'resend-test' } },
+    routes: { [message.from]: 'default' },
+  });
   for (const input of [
     { from: 'user@example.org\r\nBcc: user@example.com' },
     { to: [] },
@@ -146,7 +168,7 @@ test('reject invalid messages, injection, unconfigured senders and oversized req
 });
 
 test('atomic quota, idempotency and uncertain outcomes never trigger automatic retries', async (t) => {
-  const { send, calls } = await setup(t, { ...settings, MAIL_RATE_LIMIT: '3' });
+  const { send, calls } = await setup(t, {}, schema, { ...resendSettings, rateLimit: 3 });
   const pair = await Promise.all([send(message, 'same'), send(message, 'same')]);
   assert.ok(pair.some((r) => r.status === 202));
   const accepted = await pair.find((r) => r.status === 202).json();
@@ -168,28 +190,55 @@ test('atomic quota, idempotency and uncertain outcomes never trigger automatic r
 });
 
 test('invalid provider settings fail closed without disclosing credentials', async (t) => {
-  const { send, calls } = await setup(t, {
-    MAIL_PROVIDER: 'custom',
-    MAIL_ENDPOINT: 'http://insecure.test',
-    MAIL_FROM: message.from,
-    MAIL_TOKEN: 'sensitive',
+  const { api, db, send, calls } = await setup(t);
+  const badSave = await api('/api/mail/settings', {
+    method: 'PUT',
+    body: JSON.stringify({
+      enabled: true,
+      rateLimit: 10,
+      providers: {
+        gw: { type: 'custom', endpoint: 'http://insecure.test', secret: 'sensitive' },
+      },
+      routes: { [message.from]: 'gw' },
+    }),
   });
+  assert.equal(badSave.status, 400);
+  assert.doesNotMatch(await badSave.text(), /sensitive/);
+
+  await db
+    .prepare(
+      `INSERT INTO mail_settings (id, enabled, rate_limit, config, updated_at)
+       VALUES (1, 1, 10, ?, '2026-01-01T00:00:00.000Z')`,
+    )
+    .bind(
+      JSON.stringify({
+        providers: { gw: { type: 'custom', endpoint: 'http://insecure.test', encryptedSecret: 'sensitive' } },
+        routes: { [message.from]: 'gw' },
+      }),
+    )
+    .run();
   const response = await send(message);
   assert.equal(response.status, 503);
   assert.doesNotMatch(await response.text(), /sensitive/);
   assert.equal(calls.length, 0);
 });
 
-const smtp = {
-  MAIL_PROVIDER: 'smtp',
-  SMTP_HOST: 'smtp.test',
-  MAIL_FROM: message.from,
-  SMTP_USERNAME: 'user',
-  SMTP_PASSWORD: 'password',
+const smtpProviderConfig = {
+  type: 'smtp',
+  host: 'smtp.test',
+  port: 465,
+  security: 'tls',
+  username: 'user',
+  secret: 'password',
 };
 
 test('implicit TLS and AUTH PLAIN submit a Unicode MIME message without DATA injection', async (t) => {
-  const { calls, send } = await setup(t, smtp);
+  const { calls, send } = await setup(t, {}, schema, {
+    enabled: true,
+    rateLimit: 10,
+    providers: { smtp: smtpProviderConfig },
+    routes: { [message.from]: 'smtp' },
+  });
   const body = {
     ...message,
     subject: '一封很长的测试邮件 📧'.repeat(5),
@@ -224,7 +273,14 @@ test('implicit TLS and AUTH PLAIN submit a Unicode MIME message without DATA inj
 });
 
 test('STARTTLS reissues EHLO before AUTH LOGIN and refuses downgrade', async (t) => {
-  const tls = await setup(t, { ...smtp, SMTP_HOST: 'login.test', SMTP_PORT: '587' });
+  const tls = await setup(t, {}, schema, {
+    enabled: true,
+    rateLimit: 10,
+    providers: {
+      smtp: { ...smtpProviderConfig, host: 'login.test', port: 587, security: 'starttls' },
+    },
+    routes: { [message.from]: 'smtp' },
+  });
   assert.equal((await tls.send(message)).status, 202);
   assert.deepEqual(tls.calls[0].body.slice(0, 8), [
     'starttls',
@@ -236,14 +292,21 @@ test('STARTTLS reissues EHLO before AUTH LOGIN and refuses downgrade', async (t)
     btoa('user'),
     btoa('password'),
   ]);
-  const insecure = await setup(t, { ...smtp, SMTP_HOST: 'downgrade.test', SMTP_PORT: '587' });
+  const insecure = await setup(t, {}, schema, {
+    enabled: true,
+    rateLimit: 10,
+    providers: {
+      smtp: { ...smtpProviderConfig, host: 'downgrade.test', port: 587, security: 'starttls' },
+    },
+    routes: { [message.from]: 'smtp' },
+  });
   assert.equal((await (await insecure.send(message)).json()).status, 'failed');
   assert.equal(insecure.calls.length, 1);
   assert.deepEqual(insecure.calls[0].body, ['starttls', 'EHLO example.com']);
 });
 
 test('old reservations become unknown and remain protected across pages and retries', async (t) => {
-  const { db, api, calls, send } = await setup(t, settings);
+  const { db, api, calls, send } = await setup(t, {}, schema, resendSettings);
   const { id } = await (await send(message, 'stale')).json();
   await db
     .prepare("UPDATE sent_emails SET status = 'sending', created_at = '2001-01-01T00:00:00.000Z'")

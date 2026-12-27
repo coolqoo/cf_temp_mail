@@ -116,7 +116,7 @@ All requests must include one of the following headers for authentication:
 - `Authorization: Bearer <your-secret>`
 - `x-api-key: <your-secret>`
 
-For outgoing mail see [POST /api/send, sender configuration and sent history](docs/outbound.md#api). For an existing database follow the [004 → 005 upgrade instructions](docs/outbound.md#upgrade) before enabling or updating sending.
+For outgoing mail see [POST /api/send, Admin settings and sent history](docs/outbound.md#api). For an existing database follow the [004 → 005 → 006 upgrade instructions](docs/outbound.md#upgrade) and configure `CONFIG_ENCRYPTION_KEY` before saving providers in the admin dashboard.
 
 ### 1. List Emails
 Retrieve a list of received emails with recipient filtering and pagination support.
@@ -126,7 +126,9 @@ Retrieve a list of received emails with recipient filtering and pagination suppo
 **Query Parameters:**
 | Parameter | Type | Required | Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `page` | `number` | No | `1` | Page number |
+| `page` | `number` | No | `1` | Legacy offset page number (kept for compatibility; omit when using `cursor`) |
+| `cursor` | `string` | No | - | Opaque keyset pagination cursor returned as `nextCursor` (skips `OFFSET` and skips `COUNT(*)` by default) |
+| `includeTotal` | `boolean` | No | `true` without `cursor`, `false` with `cursor` | Set `0` to skip `COUNT(*)` on multi-page lists (`total`/`totalPages` return `null`) |
 | `pageSize` | `number` | No | `20` | Items per page (max 100) |
 | `address` | `string` | No | - | Exact envelope recipient, case-insensitive. Use this for a mailbox, even when the visible To header names a different recipient. |
 | `since` | `string` | No | - | Only messages with `receivedAt` strictly later than the supplied timestamp, e.g. `2026-01-01T00:00:00.000Z`. |

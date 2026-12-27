@@ -1,6 +1,5 @@
 API_SECRET=replace-with-a-long-random-secret
-# Optional. Uncomment only the secrets needed by your outbound configuration.
+# Optional. Set to encrypt outbound provider credentials saved via Admin -> Outbound mail settings.
+# CONFIG_ENCRYPTION_KEY=replace-with-a-long-random-key-at-least-16-chars
+# Optional. Set a separate secret required for POST /api/send.
 # SEND_SECRET=replace-with-a-different-long-random-secret
-# RESEND_API_KEY=replace-with-your-key
-# SMTP_PASSWORD=replace-with-your-password
-# MAIL_TOKEN=replace-with-your-gateway-token

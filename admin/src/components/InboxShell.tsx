@@ -6,6 +6,7 @@ import Modal from "./Modal";
 import Icon, { Brand } from "./Icon";
 import ThemeToggle from "./ThemeToggle";
 import Compose from "./Compose";
+import MailSettings from "./MailSettings";
 import Sent from "./Sent";
 import { mailConfig } from "../api";
 import type { Email, MailConfig } from "../types";
@@ -23,14 +24,16 @@ export default function InboxShell() {
     selectedEmailId,
     selectEmail,
     refreshList,
+    pollNewEmails,
     isLoadingList,
     lastUpdated,
   } = useAppContext();
   const [settings, setSettings] = useState(false);
   const [config, setConfig] = useState<MailConfig | null>(null);
   const [configError, setConfigError] = useState(false);
+  const [configVersion, setConfigVersion] = useState(0);
   const [dialog, setDialog] = useState<
-    "compose" | "sent" | "accepted" | Email | null
+    "compose" | "sent" | "accepted" | "mail-settings" | Email | null
   >(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -46,7 +49,7 @@ export default function InboxShell() {
         setConfigError(true);
       });
     return () => controller.abort();
-  }, [apiBaseUrl, apiSecret]);
+  }, [apiBaseUrl, apiSecret, configVersion]);
   const [autoRefresh, setAutoRefresh] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const previousSelection = useRef(selectedEmailId);
@@ -67,10 +70,10 @@ export default function InboxShell() {
   useEffect(() => {
     if (!autoRefresh) return;
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible") refreshList();
+      if (document.visibilityState === "visible") void pollNewEmails();
     }, 30000);
     return () => clearInterval(timer);
-  }, [autoRefresh, refreshList]);
+  }, [autoRefresh, pollNewEmails]);
   const openEmail = (id: string) => {
     if (
       window.matchMedia("(max-width: 899px)").matches &&
@@ -149,6 +152,14 @@ export default function InboxShell() {
             </button>
             {config && (
               <div className="mail-actions">
+                <button
+                  className="icon-button"
+                  aria-label="Outbound mail settings"
+                  title="Outbound mail settings"
+                  onClick={() => setDialog("mail-settings")}
+                >
+                  <Icon name="settings" size={16} />
+                </button>
                 <button className="button" onClick={() => setDialog("sent")}>
                   <Icon name="send" size={16} /> Sent
                 </button>
@@ -194,8 +205,15 @@ export default function InboxShell() {
           </span>
         </footer>
       </main>
+      {dialog === "mail-settings" && (
+        <MailSettings
+          onClose={() => setDialog(null)}
+          onSaved={() => setConfigVersion((value) => value + 1)}
+        />
+      )}
       {config &&
         dialog &&
+        dialog !== "mail-settings" &&
         (dialog === "sent" || dialog === "accepted" ? (
           <Sent
             accepted={dialog === "accepted"}
@@ -247,6 +265,16 @@ export default function InboxShell() {
               <span />
             </span>
             Auto-refresh inbox every 30 seconds
+          </button>
+          <button
+            className="button settings-outbound-button"
+            onClick={() => {
+              setSettings(false);
+              setDialog("mail-settings");
+            }}
+          >
+            <Icon name="send" size={16} />
+            Outbound mail settings
           </button>
           <div className="modal-actions">
             <button className="button" onClick={() => setSettings(false)}>

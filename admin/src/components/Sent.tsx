@@ -59,24 +59,29 @@ export default function Sent({
   accepted: boolean;
 }) {
   const { apiBaseUrl, apiSecret } = useAppContext();
-  const [page, setPage] = useState(1);
+  const [cursors, setCursors] = useState<Array<string | null>>([null]);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [result, setResult] = useState<SentPage>();
   const [error, setError] = useState(false);
   const [selected, setSelected] = useState<SentItem>();
   const [version, setVersion] = useState(0);
+  const currentCursor = cursors[pageIndex] ?? null;
+  const requestKey = `${pageIndex}:${currentCursor ?? ""}:${version}`;
   useEffect(() => {
     const controller = new AbortController();
-    sentPage(apiBaseUrl, apiSecret, page, controller.signal)
+    sentPage(apiBaseUrl, apiSecret, currentCursor, controller.signal)
       .then((data) => {
         if (controller.signal.aborted) return;
         setResult(data);
+        setLoadedKey(requestKey);
         setError(false);
       })
       .catch(() => {
         if (!controller.signal.aborted) setError(true);
       });
     return () => controller.abort();
-  }, [apiBaseUrl, apiSecret, page, version]);
+  }, [apiBaseUrl, apiSecret, currentCursor, requestKey]);
 
   return (
     <Modal title="Sent" className="mail-dialog" onClose={onClose}>
@@ -105,7 +110,7 @@ export default function Sent({
             <div className="inline-error" role="alert">
               Couldn’t load sent messages.
             </div>
-          ) : result?.page !== page ? (
+          ) : loadedKey !== requestKey || !result ? (
             <p role="status">Loading…</p>
           ) : result.items.length === 0 ? (
             <p className="sent-empty">No sent messages yet.</p>
@@ -140,15 +145,25 @@ export default function Sent({
             </button>
             <button
               className="button"
-              disabled={page === 1 || error}
-              onClick={() => setPage(page - 1)}
+              disabled={pageIndex === 0 || error}
+              onClick={() => setPageIndex(pageIndex - 1)}
             >
               Previous
             </button>
             <button
               className="button"
-              disabled={!result?.hasMore || page !== result.page || error}
-              onClick={() => setPage(page + 1)}
+              disabled={
+                !result?.hasMore ||
+                !result.nextCursor ||
+                loadedKey !== requestKey ||
+                error
+              }
+              onClick={() => {
+                if (!result?.nextCursor) return;
+                const next = result.nextCursor;
+                setCursors((prev) => [...prev.slice(0, pageIndex + 1), next]);
+                setPageIndex(pageIndex + 1);
+              }}
             >
               Next
             </button>

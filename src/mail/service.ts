@@ -1,10 +1,43 @@
-import { getMailConfig } from './config';
+import { decodeCursor, encodeCursor } from '../cursor';
+import {
+  getMailSettingsView,
+  hasSavedMailSettings,
+  loadMailConfig,
+  saveMailSettings,
+  type ResolvedMailConfig,
+} from './config';
 import { isMessageId, maxReferenceCount, maxReferencesLength, parseReferences, withParent } from './threading';
 import { isMailbox, isObject, MailError, ProviderFailure, type MailEnv, type Message, type Receipt } from './types';
 
 const fields = new Set([
   'from', 'fromName', 'to', 'subject', 'text', 'html', 'replyTo', 'replyToId', 'inReplyTo', 'references',
 ]);
+
+async function readJsonBody(request: Request, maxBytes: number): Promise<unknown> {
+  if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    throw new MailError(415, 'Send a JSON body.');
+  }
+  const reader = request.body?.getReader();
+  if (!reader) throw new MailError(400, 'Request body required.');
+  const decoder = new TextDecoder();
+  let body = '';
+  let size = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw new MailError(413, `Request exceeds ${Math.round(maxBytes / 1024)} KiB.`);
+    }
+    body += decoder.decode(value, { stream: true });
+  }
+  try {
+    return JSON.parse(body + decoder.decode());
+  } catch {
+    throw new MailError(400, 'Invalid JSON.');
+  }
+}
 
 function explicitThread(inReplyTo: unknown, references: unknown): Message['headers'] {
   if (inReplyTo !== undefined && !isMessageId(inReplyTo)) {
@@ -24,30 +57,7 @@ function explicitThread(inReplyTo: unknown, references: unknown): Message['heade
 }
 
 async function readMessage(request: Request) {
-  if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
-    throw new MailError(415, 'Send a JSON message.');
-  }
-  const reader = request.body?.getReader();
-  if (!reader) throw new MailError(400, 'Message required.');
-  const decoder = new TextDecoder();
-  let body = '';
-  let size = 0;
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > 256 * 1024) {
-      await reader.cancel();
-      throw new MailError(413, 'Message exceeds 256 KiB.');
-    }
-    body += decoder.decode(value, { stream: true });
-  }
-  let data: unknown;
-  try {
-    data = JSON.parse(body + decoder.decode());
-  } catch {
-    throw new MailError(400, 'Invalid JSON.');
-  }
+  const data = await readJsonBody(request, 256 * 1024);
   if (!isObject(data) || Object.keys(data).some((key) => !fields.has(key))) {
     throw new MailError(400, 'Unsupported message fields.');
   }
@@ -133,12 +143,17 @@ function result(id: string, status: Attempt['status'], { providerId, messageId }
 
 async function send(request: Request, env: MailEnv) {
   const db = env.DB;
-  const disabled = !env.MAIL_PROVIDER && env.MAIL_CONFIG === undefined;
   const key = request.headers.get('Idempotency-Key');
   if (key !== null && !/^[\x21-\x7e]{1,128}$/.test(key)) {
     throw new MailError(400, 'Invalid Idempotency-Key.');
   }
-  if (disabled && key === null) throw new MailError(403, 'Sending is disabled.');
+
+  let preloadedConfig: ResolvedMailConfig | null | undefined;
+  if (key === null) {
+    preloadedConfig = await loadMailConfig(env);
+    if (!preloadedConfig) throw new MailError(403, 'Sending is disabled.');
+  }
+
   const { message, replyToId } = await readMessage(request);
   const original = JSON.stringify({ ...message, replyToId });
 
@@ -155,7 +170,7 @@ async function send(request: Request, env: MailEnv) {
       prior = await lookup(idsColumn);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
-      if (disabled && /no such table:\s*sent_emails\b/i.test(error.message)) return;
+      if (/no such table:\s*sent_emails\b/i.test(error.message)) return;
       // 004 receipts are safe to read while awaiting 005, without inventing a header ID.
       if (!/no such column:\s*message_id\b/i.test(error.message)) throw error;
       prior = await lookup('provider_id AS providerId, NULL AS messageId');
@@ -163,19 +178,19 @@ async function send(request: Request, env: MailEnv) {
     if (!prior) return;
     const saved = JSON.parse(prior.message);
     if (saved.replyToId) delete saved.headers;
-    if (JSON.stringify(saved) !== original)
+    if (JSON.stringify(saved) !== original) {
       throw new MailError(409, 'Idempotency-Key already used for another message.');
+    }
     return result(prior.id, prior.status, prior);
   }
 
   const previous = await replay();
   if (previous) return previous;
-  if (disabled) throw new MailError(403, 'Sending is disabled.');
 
-  let config: NonNullable<ReturnType<typeof getMailConfig>>;
-  let route: ReturnType<typeof config.resolve>;
+  let config: ResolvedMailConfig;
+  let route: ReturnType<ResolvedMailConfig['resolve']>;
   try {
-    const resolved = getMailConfig(env);
+    const resolved = preloadedConfig === undefined ? await loadMailConfig(env) : preloadedConfig;
     if (!resolved) throw new MailError(403, 'Sending is disabled.');
     config = resolved;
     route = config.resolve(message.from);
@@ -249,33 +264,66 @@ async function history(db: D1Database, url: URL, id?: string) {
     if (!row) throw new MailError(404, 'Sent message not found.');
     return { ...row, message: JSON.parse(row.message) };
   }
-  const page = Math.max(1, Math.min(1000000, parseInt(url.searchParams.get('page') ?? '', 10) || 1));
+  const pageParam = url.searchParams.get('page');
+  const cursorParam = url.searchParams.get('cursor');
+  const page = Math.max(1, Math.min(1000000, parseInt(pageParam ?? '', 10) || 1));
+  const cursor = cursorParam === null ? null : decodeCursor(cursorParam);
+  if (cursorParam !== null && !cursor) throw new MailError(400, 'Invalid cursor.');
+  if (cursor && pageParam !== null && page > 1) {
+    throw new MailError(400, 'Use either cursor or page, not both.');
+  }
   const from = url.searchParams.get('from');
   if (from !== null && !isMailbox(from)) throw new MailError(400, 'Invalid from filter.');
-  const filter = from === null ? '' : " WHERE json_extract(message, '$.from') COLLATE NOCASE = ?";
+  const clauses: string[] = [];
+  const params: Array<string | number> = [];
+  if (from !== null) {
+    clauses.push("json_extract(message, '$.from') COLLATE NOCASE = ?");
+    params.push(from);
+  }
+  if (cursor) {
+    clauses.push('created_at <= ? AND (created_at < ? OR rowid < ?)');
+    params.push(cursor.timestamp, cursor.timestamp, cursor.rowid);
+  }
+  const filter = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
+  const pagination = cursor ? 'LIMIT 21' : 'LIMIT 21 OFFSET ?';
   const rows = await db
     .prepare(
-      `SELECT id, ${statusColumn}, ${idsColumn}, created_at AS createdAt, json_extract(message, '$.from') AS sender,
+      `SELECT rowid AS _rowid, id, ${statusColumn}, ${idsColumn}, created_at AS createdAt, json_extract(message, '$.from') AS sender,
        json_extract(message, '$.to') AS recipients, json_extract(message, '$.subject') AS subject
-     FROM sent_emails${filter} ORDER BY created_at DESC, rowid DESC LIMIT 21 OFFSET ?`,
+     FROM sent_emails${filter} ORDER BY created_at DESC, rowid DESC ${pagination}`,
     )
-    .bind(...(from === null ? [] : [from]), (page - 1) * 20)
-    .all<{ recipients: string }>();
-  const items = rows.results
-    .slice(0, 20)
-    .map(({ recipients, ...row }) => ({ ...row, to: JSON.parse(recipients) }));
-  return { items, page, hasMore: rows.results.length > 20 };
+    .bind(...params, ...(cursor ? [] : [(page - 1) * 20]))
+    .all<{ _rowid: number; createdAt: string; recipients: string }>();
+  const hasMore = rows.results.length > 20;
+  const pageRows = rows.results.slice(0, 20);
+  const lastRow = pageRows.at(-1);
+  const nextCursor = hasMore && lastRow ? encodeCursor(lastRow.createdAt, lastRow._rowid) : null;
+  const items = pageRows.map(({ _rowid: _, recipients, ...row }) => ({
+    ...row,
+    to: JSON.parse(recipients),
+  }));
+  return { items, page: cursor ? null : page, hasMore, nextCursor };
 }
 
 export async function handleMail(request: Request, env: MailEnv, url: URL, path: string) {
   try {
+    if (path === '/api/mail/settings') {
+      if (request.method === 'GET') {
+        return { code: 200, body: await getMailSettingsView(env) };
+      }
+      if (request.method === 'PUT') {
+        const data = await readJsonBody(request, 64 * 1024);
+        return { code: 200, body: await saveMailSettings(env, data) };
+      }
+    }
     if (request.method === 'GET' && (path === '/api/sent' || path.startsWith('/api/sent/'))) {
-      if (!env.MAIL_PROVIDER && env.MAIL_CONFIG === undefined)
+      if (!(await hasSavedMailSettings(env.DB))) {
         throw new MailError(403, 'Sending is disabled.');
+      }
       return { code: 200, body: await history(env.DB, url, path.split('/')[3]) };
     }
     if (request.method === 'GET' && path === '/api/mail/config') {
-      const config = getMailConfig(env);
+      const config = await loadMailConfig(env);
       return { code: 200, body: { senders: config?.senders ?? [], separateSecret: !!env.SEND_SECRET } };
     }
     if (request.method === 'POST' && path === '/api/send') return await send(request, env);

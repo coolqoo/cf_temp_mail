@@ -17,16 +17,23 @@ export default function InboxList({
     totalEmails,
     currentPage,
     pageSize,
+    hasMore,
     filterToAddress,
     filterUnreadOnly,
     selectedEmailId,
-    setPage,
+    nextPage,
+    prevPage,
     setFilters,
     error,
     refreshList,
   } = useAppContext();
   const [recipient, setRecipient] = useState(filterToAddress);
-  const pages = Math.max(1, Math.ceil(totalEmails / pageSize));
+  const startIndex = (currentPage - 1) * pageSize;
+  const displayedTotal = Math.max(totalEmails, startIndex + emails.length);
+  const basePages = Math.max(1, Math.ceil(displayedTotal / pageSize));
+  const pages = hasMore
+    ? Math.max(basePages, currentPage + 1)
+    : Math.max(currentPage, basePages);
   const clear = () => {
     setRecipient("");
     setFilters("", filterUnreadOnly);
@@ -265,8 +272,8 @@ export default function InboxList({
         <span>
           {isLoadingList
             ? "Updating messages…"
-            : totalEmails
-              ? `${(currentPage - 1) * pageSize + 1}–${Math.min(currentPage * pageSize, totalEmails)} of ${totalEmails}`
+            : emails.length
+              ? `${startIndex + 1}–${startIndex + emails.length} of ${displayedTotal.toLocaleString()}`
               : "0 messages"}
         </span>
         <div>
@@ -275,7 +282,7 @@ export default function InboxList({
             aria-label="Previous page"
             disabled={currentPage <= 1 || isLoadingList}
             onClick={() => {
-              setPage(currentPage - 1);
+              prevPage();
               listRef.current?.scrollTo(0, 0);
             }}
           >
@@ -291,9 +298,9 @@ export default function InboxList({
           <button
             className="icon-button"
             aria-label="Next page"
-            disabled={currentPage >= pages || isLoadingList}
+            disabled={!hasMore || isLoadingList}
             onClick={() => {
-              setPage(currentPage + 1);
+              nextPage();
               listRef.current?.scrollTo(0, 0);
             }}
           >

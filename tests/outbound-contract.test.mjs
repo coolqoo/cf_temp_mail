@@ -1,23 +1,41 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import PostalMime from 'postal-mime';
-import { fixture } from './worker.mjs';
+import { configureMail, fixture, schema } from './worker.mjs';
 
 const message = { from: 'support@example.com', to: ['customer@example.org'], subject: 'Ticket 25', text: 'Thanks' };
-const smtp = {
-  MAIL_PROVIDER: 'smtp', MAIL_FROM: message.from, SMTP_HOST: 'smtp.test',
-  SMTP_USERNAME: 'test-user', SMTP_PASSWORD: 'fixture-password',
+const smtpSettings = (overrides = {}) => ({
+  enabled: true,
+  rateLimit: 10,
+  providers: {
+    smtp: {
+      type: 'smtp',
+      host: 'smtp.test',
+      port: 465,
+      security: 'tls',
+      username: 'test-user',
+      secret: 'fixture-password',
+      ...overrides,
+    },
+  },
+  routes: { [message.from]: 'smtp' },
+});
+const resendSettings = {
+  enabled: true,
+  rateLimit: 10,
+  providers: { resend: { type: 'resend', secret: 'fixture-token' } },
+  routes: { '*@example.com': 'resend' },
 };
-const resend = { MAIL_PROVIDER: 'resend', MAIL_FROM_DOMAIN: 'example.com', RESEND_API_KEY: 'fixture-token' };
 
-async function setup(t, bindings) {
-  const app = await fixture(bindings);
+async function setup(t, mailSettings, bindings = {}) {
+  const app = await fixture(bindings, schema);
   t.after(() => app.mf.dispose());
+  if (mailSettings) await configureMail(app.api, mailSettings);
   return app;
 }
 
 test('SMTP receipt, replay and sent details expose the actual MIME ID; envelope stays bare', async (t) => {
-  const { send, calls, api } = await setup(t, smtp);
+  const { send, calls, api } = await setup(t, smtpSettings());
   const input = { ...message, fromName: 'Support, "Team"', inReplyTo: '<parent@example.org>',
     references: ['<parent@example.org>', '<root@example.org>'] };
   const first = await send(input, 'smtp-submit');
@@ -56,7 +74,10 @@ test('SMTP receipt, replay and sent details expose the actual MIME ID; envelope 
 test('a valid long sender domain yields an SMTP ID that can be used to follow up', async (t) => {
   const domain = Array(4).fill('a'.repeat(60)).join('.');
   const from = 'x@' + domain;
-  const { send } = await setup(t, { ...smtp, MAIL_FROM: from });
+  const { send } = await setup(t, {
+    ...smtpSettings(),
+    routes: { [from]: 'smtp' },
+  });
   const first = await send({ ...message, from });
   assert.equal(first.status, 202);
   const { id, messageId } = await first.json();
@@ -66,12 +87,14 @@ test('a valid long sender domain yields an SMTP ID that can be used to follow up
 
 test('HTTP and native bindings distinguish a tracking receipt from a confirmed Message-ID', async (t) => {
   const { send, calls, api } = await setup(t, {
-    MAIL_CONFIG: JSON.stringify({
-      providers: { gw: { type: 'custom', endpoint: 'https://gateway.test/send', tokenSecret: 'TOKEN' },
-        resend: { type: 'resend' }, native: { type: 'cloudflare' } },
-      routes: { 'support@example.com': 'gw', '*@example.com': 'resend', 'info@example.net': 'native' },
-    }),
-    TOKEN: 'gateway-token', RESEND_API_KEY: 'fixture-token',
+    enabled: true,
+    rateLimit: 10,
+    providers: {
+      gw: { type: 'custom', endpoint: 'https://gateway.test/send', secret: 'gateway-token' },
+      resend: { type: 'resend', secret: 'fixture-token' },
+      native: { type: 'cloudflare' },
+    },
+    routes: { 'support@example.com': 'gw', '*@example.com': 'resend', 'info@example.net': 'native' },
   });
   const body = { ...message, fromName: 'ACME, Support', subject: 'contract-gateway-rfc-id' };
   const custom = await (await send(body, 'custom')).json();
@@ -104,7 +127,7 @@ test('HTTP and native bindings distinguish a tracking receipt from a confirmed M
 });
 
 test('thread metadata and display names are validated before reservation or transport', async (t) => {
-  const { send, calls, db } = await setup(t, resend);
+  const { send, calls, db } = await setup(t, resendSettings);
   const parent = '<p@example.org>';
   for (const invalid of [
     { inReplyTo: 'upstream-uuid' }, { inReplyTo: '<x @example.org>' }, { inReplyTo: parent + '\n' },
@@ -121,10 +144,10 @@ test('thread metadata and display names are validated before reservation or tran
 
 test('auditable provider failures expose only a fixed diagnostic stage and upstream status', async (t) => {
   for (const [settings, input, provider, reason, upstreamStatus, status] of [
-    [{ ...smtp, SMTP_HOST: 'smtp-auth-denied.test' }, message, 'smtp', 'smtp_auth', 535, 'failed'],
-    [{ ...smtp, SMTP_HOST: 'smtp-sender-denied.test' }, message, 'smtp', 'smtp_envelope_from', 550, 'failed'],
-    [resend, { ...message, subject: 'reject' }, 'resend', 'http_response', 403, 'failed'],
-    [resend, { ...message, subject: 'timeout' }, 'resend', 'http_response', 504, 'unknown'],
+    [smtpSettings({ host: 'smtp-auth-denied.test' }), message, 'smtp', 'smtp_auth', 535, 'failed'],
+    [smtpSettings({ host: 'smtp-sender-denied.test' }), message, 'smtp', 'smtp_envelope_from', 550, 'failed'],
+    [resendSettings, { ...message, subject: 'reject' }, 'resend', 'http_response', 403, 'failed'],
+    [resendSettings, { ...message, subject: 'timeout' }, 'resend', 'http_response', 504, 'unknown'],
   ]) {
     const { send, api } = await setup(t, settings);
     const res = await send(input);
@@ -143,7 +166,7 @@ test('auditable provider failures expose only a fixed diagnostic stage and upstr
 });
 
 test('pre-005 outbound schema fails closed before contacting the provider', async (t) => {
-  const { send, db, calls } = await setup(t, resend);
+  const { send, db, calls } = await setup(t, resendSettings);
   await db.prepare('ALTER TABLE sent_emails DROP COLUMN message_id').run();
   assert.equal((await send(message)).status, 500);
   assert.equal(calls.length, 0);
@@ -151,7 +174,7 @@ test('pre-005 outbound schema fails closed before contacting the provider', asyn
 });
 
 test('a reply replays its receipt after the original is deleted without bypassing send authentication', async (t) => {
-  const { api, send, calls } = await setup(t, { ...resend, SEND_SECRET: 'sender' });
+  const { api, send, calls } = await setup(t, resendSettings, { SEND_SECRET: 'sender' });
   await api('/fixture/incoming', {
     method: 'POST',
     body: 'From: customer@example.org\r\nMessage-ID: <original@example.org>\r\nSubject: Ticket\r\n\r\nHello',
@@ -175,12 +198,31 @@ test('a reply replays its receipt after the original is deleted without bypassin
 
 test('legacy reservations are replayable despite disabled, changed or invalid sender settings', async (t) => {
   const input = { ...message, replyToId: 'deleted' };
-  for (const [settings, freshStatus] of [
-    [{}, 403],
-    [{ ...resend, MAIL_FROM_DOMAIN: 'new-domain.example.net' }, 403],
-    [{ MAIL_PROVIDER: 'unsupported' }, 503],
-  ]) {
+  const cases = [
+    { settings: undefined, corrupt: false, freshStatus: 403 },
+    {
+      settings: { ...resendSettings, routes: { '*@new-domain.example.net': 'resend' } },
+      corrupt: false,
+      freshStatus: 403,
+    },
+    { settings: undefined, corrupt: true, freshStatus: 503 },
+  ];
+  for (const { settings, corrupt, freshStatus } of cases) {
     const { db, send, calls } = await setup(t, settings);
+    if (corrupt) {
+      await db
+        .prepare(
+          'INSERT INTO mail_settings (id, enabled, rate_limit, config, updated_at) VALUES (1, 1, 10, ?, ?)',
+        )
+        .bind(
+          JSON.stringify({
+            providers: { bad: { type: 'unsupported' } },
+            routes: { '*@example.com': 'bad' },
+          }),
+          '2026-01-01T00:00:00.000Z',
+        )
+        .run();
+    }
     // A migration-004 reply stored its derived headers separately from replyToId.
     const { replyToId, ...body } = input;
     const saved = JSON.stringify({ ...body, headers: {
@@ -201,7 +243,7 @@ test('legacy reservations are replayable despite disabled, changed or invalid se
 });
 
 test('explicit thread headers remain part of the idempotency comparison', async (t) => {
-  const { send, calls } = await setup(t, resend);
+  const { send, calls } = await setup(t, resendSettings);
   const input = { ...message, inReplyTo: '<parent@example.org>', references: ['<root@example.org>'] };
   const first = await send(input, 'thread');
   assert.equal(first.status, 202);
@@ -211,7 +253,7 @@ test('explicit thread headers remain part of the idempotency comparison', async 
 });
 
 test('disabled old receive-only schemas and pre-005 receipts remain safe to replay', async (t) => {
-  const { db, send, calls } = await setup(t, {});
+  const { db, send, calls } = await setup(t);
   await db.prepare('DROP INDEX idx_sent_sender_created').run();
   await db.prepare('ALTER TABLE sent_emails DROP COLUMN message_id').run();
   await db.prepare(

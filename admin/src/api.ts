@@ -2,6 +2,8 @@ import type {
   Email,
   EmailPage,
   MailConfig,
+  MailSettings,
+  MailSettingsPayload,
   OutgoingMessage,
   SentPage,
 } from "./types";
@@ -35,21 +37,37 @@ async function request(
   return res;
 }
 
+export interface FetchEmailsParams {
+  pageSize: number;
+  cursor?: string | null;
+  toAddress?: string;
+  unreadOnly?: boolean;
+  since?: string;
+  includeTotal?: boolean;
+  signal?: AbortSignal;
+}
+
 export async function fetchEmails(
   baseUrl: string,
   secret: string,
-  page: number,
-  pageSize: number,
-  toAddress?: string,
-  unreadOnly?: boolean,
-  signal?: AbortSignal,
+  {
+    pageSize,
+    cursor,
+    toAddress,
+    unreadOnly,
+    since,
+    includeTotal = false,
+    signal,
+  }: FetchEmailsParams,
 ): Promise<EmailPage> {
   const params = new URLSearchParams({
-    page: String(page),
     pageSize: String(pageSize),
+    includeTotal: includeTotal ? "1" : "0",
   });
+  if (cursor) params.set("cursor", cursor);
   if (toAddress) params.set("to_address", toAddress);
   if (unreadOnly) params.set("unread", "1");
+  if (since) params.set("since", since);
   return (
     await request(baseUrl, secret, `/api/emails?${params}`, { signal })
   ).json();
@@ -126,11 +144,12 @@ export async function sendMail(
 export async function sentPage(
   baseUrl: string,
   secret: string,
-  page: number,
+  cursor: string | null,
   signal: AbortSignal,
 ): Promise<SentPage> {
+  const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
   return (
-    await request(baseUrl, secret, `/api/sent?page=${page}`, { signal })
+    await request(baseUrl, secret, `/api/sent${query}`, { signal })
   ).json();
 }
 
@@ -147,4 +166,49 @@ export async function sentDetail(
     { signal },
   );
   return (await res.json()).message;
+}
+
+async function settingsError(response: Response): Promise<string> {
+  if (response.status === 401) return "Unauthorized";
+  if (response.status === 404) {
+    return "Outbound settings API not found. Deploy the latest Worker first.";
+  }
+  try {
+    const data = (await response.json()) as { error?: unknown };
+    if (typeof data?.error === "string" && data.error) return data.error;
+  } catch {
+    /* Fall through to generic status message. */
+  }
+  return `The server couldn’t complete this request (${response.status}). Please try again.`;
+}
+
+export async function getMailSettings(
+  baseUrl: string,
+  secret: string,
+  signal: AbortSignal,
+): Promise<MailSettings> {
+  const res = await fetch(`${baseUrl}/api/mail/settings`, {
+    headers: { Authorization: `Bearer ${secret}` },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+  });
+  if (!res.ok) throw new Error(await settingsError(res));
+  return res.json();
+}
+
+export async function saveMailSettings(
+  baseUrl: string,
+  secret: string,
+  payload: MailSettingsPayload,
+): Promise<MailSettings> {
+  const res = await fetch(`${baseUrl}/api/mail/settings`, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${secret}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!res.ok) throw new Error(await settingsError(res));
+  return res.json();
 }

@@ -8,6 +8,7 @@ export function connect({ hostname }, { secureTransport }) {
     let controller;
     const reply = (line) => controller.enqueue(encoder.encode(line + '\r\n'));
     return {
+      opened: Promise.resolve(),
       readable: new ReadableStream({
         start(stream) {
           controller = stream;

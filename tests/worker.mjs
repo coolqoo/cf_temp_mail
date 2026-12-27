@@ -32,11 +32,23 @@ const { outputFiles } = await build({
 });
 
 export const schema = await readFile('schema/init.sql', 'utf8');
+export const testEncryptionKey = 'test-master-encryption-key-32-bytes';
 
 export async function execute(db, sql) {
   for (const statement of sql.split(';')) {
     if (statement.trim()) await db.prepare(statement).run();
   }
+}
+
+export async function configureMail(api, payload) {
+  const response = await api('/api/mail/settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new Error(`configureMail failed (${response.status}): ${await response.text()}`);
+  }
+  return response.json();
 }
 
 export async function fixture(bindings = {}, init = schema) {
@@ -45,7 +57,11 @@ export async function fixture(bindings = {}, init = schema) {
     script: outputFiles[0].text,
     modules: true,
     compatibilityDate: '2026-03-30',
-    bindings: { API_SECRET: 'inbox', ...bindings },
+    bindings: {
+      API_SECRET: 'inbox',
+      CONFIG_ENCRYPTION_KEY: testEncryptionKey,
+      ...bindings,
+    },
     d1Databases: ['DB'],
     email: { send_email: [{ name: 'EMAIL', allowed_sender_addresses: ['info@example.net'] }] },
     outboundService: async (request) => {

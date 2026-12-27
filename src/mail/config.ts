@@ -1,115 +1,490 @@
+import { decryptSecret, encryptSecret, hasValidEncryptionKey } from './crypto';
 import { cloudflareProvider } from './providers/cloudflare';
 import { httpProvider } from './providers/http';
 import { smtpProvider } from './providers/smtp';
-import { isDomain, isMailbox, isObject, MailError, type MailEnv, type MailProvider } from './types';
+import { isPublicSmtpHost, validateCustomEndpoint } from './ssrf';
+import {
+  isDomain,
+  isMailbox,
+  isObject,
+  MailError,
+  type MailEnv,
+  type MailProvider,
+  type MailProviderView,
+  type MailSettingsView,
+  type StoredMailConfig,
+  type StoredProvider,
+} from './types';
 
-function invalid(): never {
-  throw new MailError(503, 'Invalid mail configuration. Check the Worker settings.');
+const DEFAULT_RATE_LIMIT = 10;
+const MAX_RATE_LIMIT = 10000;
+const MAX_PROVIDERS = 32;
+const MAX_ROUTES = 200;
+const MAX_SECRET_LENGTH = 2048;
+const MAX_USERNAME_LENGTH = 256;
+
+const PROVIDER_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const TOP_LEVEL_KEYS = new Set(['enabled', 'rateLimit', 'providers', 'routes']);
+const RESEND_KEYS = new Set(['type', 'secret']);
+const SMTP_KEYS = new Set(['type', 'host', 'port', 'security', 'username', 'secret']);
+const CUSTOM_KEYS = new Set(['type', 'endpoint', 'secret']);
+const CLOUDFLARE_KEYS = new Set(['type']);
+
+interface SettingsRow {
+  enabled: number;
+  rate_limit: number;
+  config: string;
+  updated_at: string;
 }
 
-function required(value: unknown) {
-  if (typeof value !== 'string' || !value.trim()) invalid();
-  return value;
+export interface ResolvedMailConfig {
+  limit: number;
+  senders: string[];
+  resolve(from: string): { name: string; provider: MailProvider };
 }
 
-function provider(env: MailEnv, options: Record<string, unknown>): MailProvider {
-  function secret(name: unknown) {
-    const key = required(name);
-    if (!/^[A-Z][A-Z0-9_]*$/.test(key) || ['SEND_SECRET', 'API_SECRET'].includes(key)) invalid();
-    return required(env[key]);
+function isMissingSettingsTable(error: unknown): boolean {
+  return error instanceof Error && /no such table:\s*mail_settings\b/i.test(error.message);
+}
+
+async function readSettingsRow(
+  db: D1Database,
+): Promise<{ missingTable: true } | { missingTable: false; row: SettingsRow | null }> {
+  try {
+    const row = await db
+      .prepare('SELECT enabled, rate_limit, config, updated_at FROM mail_settings WHERE id = 1')
+      .first<SettingsRow>();
+    return { missingTable: false, row: row ?? null };
+  } catch (error) {
+    if (isMissingSettingsTable(error)) return { missingTable: true };
+    throw error;
+  }
+}
+
+function getCapabilities(env: MailEnv) {
+  return {
+    encryptionConfigured: hasValidEncryptionKey(env.CONFIG_ENCRYPTION_KEY),
+    cloudflareBinding: Boolean(env.EMAIL?.send),
+    separateSecret: Boolean(env.SEND_SECRET),
+  };
+}
+
+function parseStoredConfig(raw: string): StoredMailConfig | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isObject(parsed) || !isObject(parsed.providers) || !isObject(parsed.routes)) return null;
+    return parsed as unknown as StoredMailConfig;
+  } catch {
+    return null;
+  }
+}
+
+function toProviderView(provider: unknown): MailProviderView {
+  if (!isObject(provider) || typeof provider.type !== 'string') {
+    throw new MailError(503, 'Stored mail settings are corrupted.');
+  }
+  const hasSecret =
+    typeof provider.encryptedSecret === 'string' && provider.encryptedSecret.startsWith('enc:v1:');
+  switch (provider.type) {
+    case 'resend':
+      return { type: 'resend', hasSecret };
+    case 'smtp':
+      if (
+        typeof provider.host !== 'string' ||
+        typeof provider.port !== 'number' ||
+        (provider.security !== 'tls' && provider.security !== 'starttls') ||
+        typeof provider.username !== 'string'
+      ) {
+        throw new MailError(503, 'Stored mail settings are corrupted.');
+      }
+      return {
+        type: 'smtp',
+        host: provider.host,
+        port: provider.port,
+        security: provider.security,
+        username: provider.username,
+        hasSecret,
+      };
+    case 'custom':
+      if (typeof provider.endpoint !== 'string') {
+        throw new MailError(503, 'Stored mail settings are corrupted.');
+      }
+      return { type: 'custom', endpoint: provider.endpoint, hasSecret };
+    case 'cloudflare':
+      return { type: 'cloudflare', hasSecret: false };
+    default:
+      throw new MailError(503, 'Stored mail settings are corrupted.');
+  }
+}
+
+function invalidStoredConfig(): never {
+  throw new MailError(
+    503,
+    'Invalid mail settings or CONFIG_ENCRYPTION_KEY. Check Worker secrets and Admin Outbound Settings.',
+  );
+}
+
+function assertAllowedKeys(obj: Record<string, unknown>, allowed: Set<string>, label: string) {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) throw new MailError(400, `Unsupported field "${key}" in ${label}.`);
+  }
+}
+
+function isRoutePattern(pattern: string): boolean {
+  return (pattern.startsWith('*@') && isDomain(pattern.slice(2))) || isMailbox(pattern);
+}
+
+export async function hasSavedMailSettings(db: D1Database): Promise<boolean> {
+  const result = await readSettingsRow(db);
+  return !result.missingTable && result.row !== null;
+}
+
+export async function getMailSettingsView(env: MailEnv): Promise<MailSettingsView> {
+  const result = await readSettingsRow(env.DB);
+  if (result.missingTable) {
+    throw new MailError(503, 'Mail settings table not found. Apply migration 006.');
+  }
+  const capabilities = getCapabilities(env);
+  if (!result.row) {
+    return {
+      enabled: false,
+      rateLimit: DEFAULT_RATE_LIMIT,
+      providers: {},
+      routes: {},
+      updatedAt: null,
+      capabilities,
+    };
+  }
+  const parsed = parseStoredConfig(result.row.config);
+  if (!parsed) throw new MailError(503, 'Stored mail settings are corrupted.');
+
+  const providers: Record<string, MailProviderView> = {};
+  for (const [name, value] of Object.entries(parsed.providers)) {
+    providers[name] = toProviderView(value);
+  }
+  const routes: Record<string, string> = {};
+  for (const [pattern, target] of Object.entries(parsed.routes)) {
+    if (typeof target === 'string') routes[pattern] = target;
   }
 
-  switch (options.type) {
-    case 'resend':
-      return httpProvider(
-        'https://api.resend.com/emails',
-        secret(options.apiKeySecret ?? 'RESEND_API_KEY'),
-        'resend',
+  return {
+    enabled: Boolean(result.row.enabled),
+    rateLimit: result.row.rate_limit,
+    providers,
+    routes,
+    updatedAt: result.row.updated_at,
+    capabilities,
+  };
+}
+
+async function resolveEncryptedSecret(
+  name: string,
+  type: 'resend' | 'smtp' | 'custom',
+  rawSecret: unknown,
+  existing: StoredProvider | undefined,
+  encryptionKey: unknown,
+): Promise<string> {
+  if (rawSecret !== undefined && typeof rawSecret !== 'string') {
+    throw new MailError(400, `Secret for provider "${name}" must be a string.`);
+  }
+  if (typeof rawSecret === 'string' && rawSecret.length > MAX_SECRET_LENGTH) {
+    throw new MailError(400, `Secret for provider "${name}" is too long.`);
+  }
+  if (type === 'smtp' && typeof rawSecret === 'string' && /[\r\n\0]/.test(rawSecret)) {
+    throw new MailError(400, `SMTP password for provider "${name}" contains invalid characters.`);
+  }
+
+  if (typeof rawSecret === 'string' && rawSecret.length > 0) {
+    if (!hasValidEncryptionKey(encryptionKey)) {
+      throw new MailError(
+        503,
+        'Set CONFIG_ENCRYPTION_KEY (at least 16 characters) in Worker Secrets before saving credentials.',
       );
+    }
+    return encryptSecret(rawSecret, encryptionKey);
+  }
+
+  if (
+    existing &&
+    existing.type === type &&
+    typeof existing.encryptedSecret === 'string' &&
+    existing.encryptedSecret.startsWith('enc:v1:')
+  ) {
+    if (!hasValidEncryptionKey(encryptionKey)) {
+      throw new MailError(
+        503,
+        'Set CONFIG_ENCRYPTION_KEY (at least 16 characters) in Worker Secrets before saving credentials.',
+      );
+    }
+    return existing.encryptedSecret;
+  }
+
+  throw new MailError(400, `Secret is required for provider "${name}".`);
+}
+
+export async function saveMailSettings(env: MailEnv, input: unknown): Promise<MailSettingsView> {
+  if (!isObject(input)) throw new MailError(400, 'Settings body must be a JSON object.');
+  assertAllowedKeys(input, TOP_LEVEL_KEYS, 'settings');
+
+  const { enabled, rateLimit = DEFAULT_RATE_LIMIT, providers, routes } = input;
+  if (typeof enabled !== 'boolean') {
+    throw new MailError(400, 'enabled must be a boolean.');
+  }
+  if (
+    typeof rateLimit !== 'number' ||
+    !Number.isInteger(rateLimit) ||
+    rateLimit < 1 ||
+    rateLimit > MAX_RATE_LIMIT
+  ) {
+    throw new MailError(400, `rateLimit must be an integer between 1 and ${MAX_RATE_LIMIT}.`);
+  }
+  if (!isObject(providers)) throw new MailError(400, 'providers must be an object.');
+  if (!isObject(routes)) throw new MailError(400, 'routes must be an object.');
+
+  const providerEntries = Object.entries(providers);
+  if (providerEntries.length > MAX_PROVIDERS) {
+    throw new MailError(400, `At most ${MAX_PROVIDERS} providers are allowed.`);
+  }
+  const routeEntries = Object.entries(routes);
+  if (routeEntries.length > MAX_ROUTES) {
+    throw new MailError(400, `At most ${MAX_ROUTES} sender routes are allowed.`);
+  }
+
+  const existingResult = await readSettingsRow(env.DB);
+  if (existingResult.missingTable) {
+    throw new MailError(503, 'Mail settings table not found. Apply migration 006.');
+  }
+  const existingConfig = existingResult.row ? parseStoredConfig(existingResult.row.config) : null;
+
+  const storedProviders: Record<string, StoredProvider> = {};
+  for (const [name, raw] of providerEntries) {
+    if (!PROVIDER_NAME_RE.test(name)) {
+      throw new MailError(
+        400,
+        `Invalid provider name "${name}". Use 1-64 letters, digits, hyphens or underscores.`,
+      );
+    }
+    if (!isObject(raw) || typeof raw.type !== 'string') {
+      throw new MailError(400, `Provider "${name}" must specify a valid type.`);
+    }
+    const existingProvider =
+      existingConfig && Object.hasOwn(existingConfig.providers, name)
+        ? existingConfig.providers[name]
+        : undefined;
+
+    switch (raw.type) {
+      case 'resend': {
+        assertAllowedKeys(raw, RESEND_KEYS, `provider "${name}"`);
+        const encryptedSecret = await resolveEncryptedSecret(
+          name,
+          'resend',
+          raw.secret,
+          existingProvider,
+          env.CONFIG_ENCRYPTION_KEY,
+        );
+        storedProviders[name] = { type: 'resend', encryptedSecret };
+        break;
+      }
+      case 'smtp': {
+        assertAllowedKeys(raw, SMTP_KEYS, `provider "${name}"`);
+        const host = typeof raw.host === 'string' ? raw.host.trim() : '';
+        if (!isPublicSmtpHost(host)) {
+          throw new MailError(400, `Provider "${name}" requires a valid public SMTP hostname.`);
+        }
+        const port = raw.port === undefined ? 465 : Number(raw.port);
+        if (!Number.isInteger(port) || port < 1 || port > 65535 || port === 25) {
+          throw new MailError(
+            400,
+            `Provider "${name}" port must be between 1 and 65535 (excluding port 25).`,
+          );
+        }
+        const security = raw.security ?? (port === 587 ? 'starttls' : 'tls');
+        if (security !== 'tls' && security !== 'starttls') {
+          throw new MailError(400, `Provider "${name}" security must be "tls" or "starttls".`);
+        }
+        const username = typeof raw.username === 'string' ? raw.username : '';
+        if (!username.trim() || username.length > MAX_USERNAME_LENGTH || /[\r\n\0]/.test(username)) {
+          throw new MailError(400, `Provider "${name}" requires a valid SMTP username.`);
+        }
+        const encryptedSecret = await resolveEncryptedSecret(
+          name,
+          'smtp',
+          raw.secret,
+          existingProvider,
+          env.CONFIG_ENCRYPTION_KEY,
+        );
+        storedProviders[name] = {
+          type: 'smtp',
+          host,
+          port,
+          security,
+          username,
+          encryptedSecret,
+        };
+        break;
+      }
+      case 'custom': {
+        assertAllowedKeys(raw, CUSTOM_KEYS, `provider "${name}"`);
+        const endpoint = typeof raw.endpoint === 'string' ? validateCustomEndpoint(raw.endpoint) : null;
+        if (!endpoint) {
+          throw new MailError(
+            400,
+            `Provider "${name}" requires a public https:// endpoint without embedded credentials.`,
+          );
+        }
+        const encryptedSecret = await resolveEncryptedSecret(
+          name,
+          'custom',
+          raw.secret,
+          existingProvider,
+          env.CONFIG_ENCRYPTION_KEY,
+        );
+        storedProviders[name] = { type: 'custom', endpoint, encryptedSecret };
+        break;
+      }
+      case 'cloudflare': {
+        assertAllowedKeys(raw, CLOUDFLARE_KEYS, `provider "${name}"`);
+        if (!env.EMAIL?.send) {
+          throw new MailError(400, 'Cloudflare EMAIL binding is not configured on this Worker.');
+        }
+        storedProviders[name] = { type: 'cloudflare' };
+        break;
+      }
+      default:
+        throw new MailError(400, `Unsupported provider type "${raw.type}" for "${name}".`);
+    }
+  }
+
+  const storedRoutes: Record<string, string> = {};
+  for (const [rawPattern, target] of routeEntries) {
+    const pattern = rawPattern.trim().toLowerCase();
+    if (!isRoutePattern(pattern)) {
+      throw new MailError(
+        400,
+        `Invalid sender route "${rawPattern}". Use an exact address or *@domain.`,
+      );
+    }
+    if (Object.hasOwn(storedRoutes, pattern)) {
+      throw new MailError(400, `Duplicate sender route "${pattern}".`);
+    }
+    if (typeof target !== 'string' || !Object.hasOwn(storedProviders, target)) {
+      throw new MailError(400, `Route "${pattern}" references unknown provider "${String(target)}".`);
+    }
+    storedRoutes[pattern] = target;
+  }
+
+  if (enabled && Object.keys(storedRoutes).length === 0) {
+    throw new MailError(400, 'Add at least one sender route before enabling outbound mail.');
+  }
+
+  const storedConfig: StoredMailConfig = {
+    providers: storedProviders,
+    routes: storedRoutes,
+  };
+
+  await env.DB.prepare(
+    `INSERT INTO mail_settings (id, enabled, rate_limit, config, updated_at)
+     VALUES (1, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+     ON CONFLICT(id) DO UPDATE SET
+       enabled = excluded.enabled,
+       rate_limit = excluded.rate_limit,
+       config = excluded.config,
+       updated_at = excluded.updated_at`,
+  )
+    .bind(enabled ? 1 : 0, rateLimit, JSON.stringify(storedConfig))
+    .run();
+
+  return getMailSettingsView(env);
+}
+
+async function instantiateProvider(env: MailEnv, stored: unknown): Promise<MailProvider> {
+  if (!isObject(stored) || typeof stored.type !== 'string') invalidStoredConfig();
+
+  const decrypt = async () => {
+    if (
+      !hasValidEncryptionKey(env.CONFIG_ENCRYPTION_KEY) ||
+      typeof stored.encryptedSecret !== 'string'
+    ) {
+      invalidStoredConfig();
+    }
+    try {
+      const value = await decryptSecret(stored.encryptedSecret, env.CONFIG_ENCRYPTION_KEY);
+      if (!value) invalidStoredConfig();
+      return value;
+    } catch {
+      invalidStoredConfig();
+    }
+  };
+
+  switch (stored.type) {
+    case 'resend':
+      return httpProvider('https://api.resend.com/emails', await decrypt(), 'resend');
     case 'custom': {
-      const url = URL.parse(required(options.endpoint));
-      if (!url || url.protocol !== 'https:' || url.username || url.password) invalid();
-      return httpProvider(url.href, secret(options.tokenSecret ?? 'MAIL_TOKEN'), 'custom');
+      const endpoint = typeof stored.endpoint === 'string' ? validateCustomEndpoint(stored.endpoint) : null;
+      if (!endpoint) invalidStoredConfig();
+      return httpProvider(endpoint, await decrypt(), 'custom');
     }
-    case 'cloudflare': {
-      const binding = env.EMAIL;
-      if (!binding?.send) invalid();
-      return cloudflareProvider(binding);
-    }
+    case 'cloudflare':
+      if (!env.EMAIL?.send) invalidStoredConfig();
+      return cloudflareProvider(env.EMAIL);
     case 'smtp': {
-      const host = required(options.host);
-      const port = Number(options.port ?? 465);
-      const security = options.security ?? (port === 587 ? 'starttls' : 'tls');
+      const host = typeof stored.host === 'string' ? stored.host.trim() : '';
+      const port = Number(stored.port);
+      const security = stored.security;
+      const username = typeof stored.username === 'string' ? stored.username : '';
       if (
-        !isDomain(host) ||
+        !isPublicSmtpHost(host) ||
         !Number.isInteger(port) ||
         port < 1 ||
         port > 65535 ||
         port === 25 ||
-        (security !== 'tls' && security !== 'starttls')
-      )
-        invalid();
-      return smtpProvider({
-        host,
-        port,
-        security,
-        username: required(options.username),
-        password: secret(options.passwordSecret ?? 'SMTP_PASSWORD'),
-      });
+        (security !== 'tls' && security !== 'starttls') ||
+        !username.trim() ||
+        /[\r\n\0]/.test(username)
+      ) {
+        invalidStoredConfig();
+      }
+      const password = await decrypt();
+      if (/[\r\n\0]/.test(password)) invalidStoredConfig();
+      return smtpProvider({ host, port, security, username, password });
     }
     default:
-      invalid();
+      invalidStoredConfig();
   }
 }
 
-function singleProvider(env: MailEnv) {
-  if (!!env.MAIL_FROM === !!env.MAIL_FROM_DOMAIN) invalid();
-  if (env.MAIL_FROM && !isMailbox(env.MAIL_FROM)) invalid();
-  if (env.MAIL_FROM_DOMAIN && !isDomain(env.MAIL_FROM_DOMAIN)) invalid();
-  const pattern = env.MAIL_FROM || `*@${env.MAIL_FROM_DOMAIN}`;
-  return {
-    routes: { [pattern]: 'default' },
-    providers: {
-      default: {
-        type: env.MAIL_PROVIDER,
-        endpoint: env.MAIL_ENDPOINT,
-        host: env.SMTP_HOST,
-        port: env.SMTP_PORT,
-        security: env.SMTP_SECURITY,
-        username: env.SMTP_USERNAME,
-      },
-    },
-  };
-}
+export async function loadMailConfig(env: MailEnv): Promise<ResolvedMailConfig | null> {
+  const result = await readSettingsRow(env.DB);
+  if (result.missingTable || !result.row || !result.row.enabled) return null;
 
-export function getMailConfig(env: MailEnv) {
-  if (!env.MAIL_PROVIDER && env.MAIL_CONFIG === undefined) return null;
-  if (env.MAIL_PROVIDER && env.MAIL_CONFIG !== undefined) invalid();
-  let config: unknown = env.MAIL_CONFIG === undefined ? singleProvider(env) : env.MAIL_CONFIG;
-  if (typeof config === 'string') {
-    try {
-      config = JSON.parse(config);
-    } catch {
-      invalid();
-    }
-  }
-  if (!isObject(config) || !isObject(config.routes) || !isObject(config.providers)) invalid();
+  const limit = result.row.rate_limit;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_RATE_LIMIT) invalidStoredConfig();
 
+  const parsed = parseStoredConfig(result.row.config);
+  if (!parsed) invalidStoredConfig();
+
+  const instances = new Map<string, MailProvider>();
   const routes = new Map<string, { name: string; provider: MailProvider }>();
-  for (const [address, name] of Object.entries(config.routes)) {
+
+  for (const [address, name] of Object.entries(parsed.routes)) {
     const pattern = address.toLowerCase();
     if (
       routes.has(pattern) ||
-      !((pattern.startsWith('*@') && isDomain(pattern.slice(2))) || isMailbox(pattern))
-    )
-      invalid();
-    if (typeof name !== 'string' || !Object.hasOwn(config.providers, name)) invalid();
-    const options = config.providers[name];
-    if (!isObject(options)) invalid();
-    routes.set(pattern, { name, provider: provider(env, options) });
+      !isRoutePattern(pattern) ||
+      typeof name !== 'string' ||
+      !Object.hasOwn(parsed.providers, name)
+    ) {
+      invalidStoredConfig();
+    }
+    let provider = instances.get(name);
+    if (!provider) {
+      provider = await instantiateProvider(env, parsed.providers[name]);
+      instances.set(name, provider);
+    }
+    routes.set(pattern, { name, provider });
   }
-  const limit = Number(env.MAIL_RATE_LIMIT ?? 10);
-  if (!routes.size || !Number.isSafeInteger(limit) || limit < 1) invalid();
+
+  if (!routes.size) invalidStoredConfig();
 
   return {
     limit,

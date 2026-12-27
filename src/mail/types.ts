@@ -1,14 +1,55 @@
 export interface MailEnv {
-  [binding: string]: unknown;
   DB: D1Database;
   API_SECRET: string;
   SEND_SECRET?: string;
-  MAIL_PROVIDER?: string;
-  MAIL_FROM?: string;
-  MAIL_FROM_DOMAIN?: string;
-  MAIL_CONFIG?: unknown;
-  MAIL_RATE_LIMIT?: string;
+  CONFIG_ENCRYPTION_KEY?: string;
   EMAIL?: SendEmail;
+}
+
+export type ProviderType = 'smtp' | 'resend' | 'custom' | 'cloudflare';
+
+export type StoredProvider =
+  | { type: 'resend'; encryptedSecret: string }
+  | {
+      type: 'smtp';
+      host: string;
+      port: number;
+      security: 'tls' | 'starttls';
+      username: string;
+      encryptedSecret: string;
+    }
+  | { type: 'custom'; endpoint: string; encryptedSecret: string }
+  | { type: 'cloudflare' };
+
+export interface StoredMailConfig {
+  providers: Record<string, StoredProvider>;
+  routes: Record<string, string>;
+}
+
+export type MailProviderView =
+  | { type: 'resend'; hasSecret: boolean }
+  | {
+      type: 'smtp';
+      host: string;
+      port: number;
+      security: 'tls' | 'starttls';
+      username: string;
+      hasSecret: boolean;
+    }
+  | { type: 'custom'; endpoint: string; hasSecret: boolean }
+  | { type: 'cloudflare'; hasSecret: false };
+
+export interface MailSettingsView {
+  enabled: boolean;
+  rateLimit: number;
+  providers: Record<string, MailProviderView>;
+  routes: Record<string, string>;
+  updatedAt: string | null;
+  capabilities: {
+    encryptionConfigured: boolean;
+    cloudflareBinding: boolean;
+    separateSecret: boolean;
+  };
 }
 
 export interface Message {
@@ -29,7 +70,7 @@ export interface Receipt {
 }
 
 export interface MailProvider {
-  readonly kind: 'smtp' | 'resend' | 'custom' | 'cloudflare';
+  readonly kind: ProviderType;
   send(message: Message, id: string): Promise<Receipt>;
 }
 

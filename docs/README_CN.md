@@ -104,31 +104,30 @@ npm run deploy
 
 ## 启用发信
 
-默认只收信。新建库用 `init.sql` 即可。从 003 升级须先按顺序各执行一次 004、005；已运行过本 PR 早期版 004 的库**只运行 005**，不要重跑 004。旧邮件和已有记录不删除。
+默认只收信。发信通道、发件路由和限流已改为存放在 D1 中，通过管理后台 **设置 → Outbound mail settings** 可视化配置，不再读取旧的 `MAIL_PROVIDER` / `MAIL_CONFIG` 等环境变量。
+
+新建库用 `init.sql` 即可。从 003 升级须先按顺序各执行一次 004、005、006；已运行过 004/005 的库只需补跑 006。旧邮件和已有记录不删除。
 
 ```bash
 npx wrangler d1 execute temp_mail --remote --file=./schema/migration_004_outbound.sql
 npx wrangler d1 execute temp_mail --remote --file=./schema/migration_005_mail_threads.sql
+npx wrangler d1 execute temp_mail --remote --file=./schema/migration_006_mail_settings.sql
 ```
 
-以 Resend 为例，先验证发信域名并保留 Cloudflare 收信所用的 MX 记录。在 `wrangler.toml` 现有的 `[vars]` 下加入以下配置。
-
-```toml
-MAIL_PROVIDER = "resend"
-MAIL_FROM_DOMAIN = "example.com"
-```
-
-`MAIL_FROM_DOMAIN` 允许该域名下的任意前缀。只允许单个地址时，改用 `MAIL_FROM = "admin@example.com"`。两者选一。
+先配置加密主密钥（至少 16 位），用于将后台填写的 SMTP 密码 / Resend API Key / 自定义网关 Token 以 AES-256-GCM 加密后写入 D1：
 
 ```bash
-npx wrangler secret put RESEND_API_KEY
+npx wrangler secret put CONFIG_ENCRYPTION_KEY
+# 可选：单独配置发信密钥
 npx wrangler secret put SEND_SECRET
 npm run deploy
 ```
 
-`SEND_SECRET` 可选。设置后只有该密钥能调用 `POST /api/send`，后台发信时会提示输入。未设置时沿用 `API_SECRET`。重新发布管理后台后，可通过 Compose 写信、Reply 回复、Sent 查看提交结果。服务商接受邮件后仍可能退信。旧邮件缺少原始邮件头，回复时可能无法归入原会话。
+`SEND_SECRET` 可选。设置后只有该密钥能调用 `POST /api/send`，后台发信时会提示输入；未设置时沿用 `API_SECRET`。管理发信配置（`GET/PUT /api/mail/settings`）和查看收发件箱始终需要 `API_SECRET`。
 
-[完整配置与接口说明](outbound.md) 包括 SMTP、Cloudflare、自定义网关和多通道路由。完整地址优先于同域通配规则，未匹配的发件地址会被拒绝。默认每分钟最多提交 10 封。发送记录含正文和收件人，保存在 D1。
+重新发布管理后台后，点击右上角设置按钮 → **Outbound mail settings**，添加渠道（SMTP / Resend / Custom HTTPS / Cloudflare EMAIL）和发件路由并开启开关保存即可。已保存的凭证不会回显到浏览器，编辑其他字段时留空即可保留原凭证；变更渠道类型时需重新输入凭证。
+
+[完整配置与接口说明](outbound.md) 包含安全说明、SSRF 限制、迁移步骤与多通道路由。完整地址优先于同域通配规则，子域名需单独配置，未匹配的发件地址会被拒绝。默认每分钟最多提交 10 封。发送记录含正文和收件人，保存在 D1。
 
 发信和发送详情返回本地记录 `id`、渠道回执 `providerId` 和可用时的 RFC `messageId`。例如 Resend 返回的 UUID 是渠道回执，不是邮件头，不能放入 `inReplyTo`；不能确认 RFC ID 时返回 null。外部插件可选传 `fromName`（显示名，不影响路由）、`inReplyTo` 和 `references`（RFC ID 数组）；显式线程头和收件箱 `replyToId` 不可混用。发送记录可用 `GET /api/sent?from=shop%40example.com` 按发件地址精确筛选。
 
@@ -146,7 +145,9 @@ npm run deploy
 **查询参数：**
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `page` | `number` | 否 | `1` | 当前页码 |
+| `page` | `number` | 否 | `1` | 传统页码（兼容保留；使用 `cursor` 时请省略） |
+| `cursor` | `string` | 否 | - | 游标分页令牌（来自上一页 `nextCursor`，避免 `OFFSET` 扫描且默认跳过 `COUNT(*)`） |
+| `includeTotal` | `boolean` | 否 | 无 `cursor` 时为 `true`，有 `cursor` 时为 `false` | 传 `0` 可跳过大列表 `COUNT(*)`，节省 D1 读取行数 |
 | `pageSize` | `number` | 否 | `20` | 每页数量 (最大 100) |
 | `address` | `string` | 否 | - | 按实际信封收件地址精确筛选（忽略大小写），不受显示名或转发影响。 |
 | `since` | `string` | 否 | - | 仅查询接收时间严格晚于该时间戳的邮件，例如 `2026-01-01T00:00:00.000Z`。 |

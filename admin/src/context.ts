@@ -9,6 +9,7 @@ export interface AppState {
   totalEmails: number;
   currentPage: number;
   pageSize: number;
+  hasMore: boolean;
   selectedEmailId: string | null;
   selectedEmailDetail: Email | null;
   filterToAddress: string;
@@ -24,10 +25,12 @@ export interface AppState {
 export interface AppContextType extends AppState {
   login: (url: string, secret: string) => void;
   logout: () => void;
-  setPage: (page: number) => void;
+  nextPage: () => void;
+  prevPage: () => void;
   setFilters: (address: string, unread: boolean) => void;
   selectEmail: (id: string | null) => void;
   refreshList: () => void;
+  pollNewEmails: () => void;
   refreshDetail: () => void;
   markAsRead: (id: string, isRead: boolean) => Promise<boolean>;
   markOpenedEmailRead: (id: string, isRead: boolean) => void;
