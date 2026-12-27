@@ -116,7 +116,7 @@ All requests must include one of the following headers for authentication:
 - `Authorization: Bearer <your-secret>`
 - `x-api-key: <your-secret>`
 
-For outgoing mail see [POST /api/send, sender configuration and sent history](docs/outbound.md#api). Existing installations must run migration 004 once before enabling sending.
+For outgoing mail see [POST /api/send, sender configuration and sent history](docs/outbound.md#api). For an existing database follow the [004 → 005 upgrade instructions](docs/outbound.md#upgrade) before enabling or updating sending.
 
 ### 1. List Emails
 Retrieve a list of received emails with recipient filtering and pagination support.
@@ -128,8 +128,14 @@ Retrieve a list of received emails with recipient filtering and pagination suppo
 | :--- | :--- | :--- | :--- | :--- |
 | `page` | `number` | No | `1` | Page number |
 | `pageSize` | `number` | No | `20` | Items per page (max 100) |
-| `to_address` | `string` | No | - | Filter by a specific recipient address (e.g., `user@example.com`) |
+| `address` | `string` | No | - | Exact envelope recipient, case-insensitive. Use this for a mailbox, even when the visible To header names a different recipient. |
+| `since` | `string` | No | - | Only messages with `receivedAt` strictly later than the supplied timestamp, e.g. `2026-01-01T00:00:00.000Z`. |
+| `to_address` | `string` | No | - | Existing exact, case-sensitive filter on the displayed To header (may contain a display name). |
 | `unread` | `boolean` | No | `false` | Filter for unread emails only (`1`, `true`, `yes`, or `on`) |
+
+New arrivals are timestamped by the Worker, not the sender's Date header. Older rows keep their original timestamps. Filters combine with AND. For incremental polling, fetch every page in the window before advancing `since`; overlap the prior boundary and deduplicate by local `id` so messages with the same timestamp are not dropped.
+
+Both list and detail include `messageId` and `inReplyTo` (RFC header IDs, null if unknown) and `references` (ordered array, empty if unavailable). For legacy data these are best-effort; raw headers not stored at receive time cannot be recovered.
 
 **Response Example:**
 ```json
@@ -144,6 +150,9 @@ Retrieve a list of received emails with recipient filtering and pagination suppo
       "address": "test@yourdomain.com",
       "toAddress": "Recipient Name <test@yourdomain.com>",
       "sender": "Sender <sender@example.com>",
+      "messageId": "<m2@example.com>",
+      "inReplyTo": "<m1@example.com>",
+      "references": ["<m1@example.com>"],
       "subject": "Your Verification Code",
       "receivedAt": "2024-03-31T10:00:00.000Z",
       "isRead": false,
@@ -169,6 +178,9 @@ Retrieve the full content of a specific email, including the message body.
   "toAddress": "Recipient Name <test@yourdomain.com>",
   "sender": "Sender <sender@example.com>",
   "subject": "Your Verification Code",
+  "messageId": "<m2@example.com>",
+  "inReplyTo": "<m1@example.com>",
+  "references": ["<m1@example.com>"],
   "textBody": "Hello, your code is 123456...",
   "htmlBody": "<html>...</html>",
   "receivedAt": "2024-03-31T10:00:00.000Z",

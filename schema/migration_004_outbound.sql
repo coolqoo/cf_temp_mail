@@ -1,4 +1,5 @@
--- Existing databases only. Apply once before enabling outbound mail.
+-- Existing schema 003 databases only. Apply once, then apply 005 before enabling outbound mail.
+-- If this migration was already applied, skip it and proceed directly to 005.
 ALTER TABLE emails ADD COLUMN reply_to TEXT;
 ALTER TABLE emails ADD COLUMN message_id TEXT;
 ALTER TABLE emails ADD COLUMN thread_references TEXT;

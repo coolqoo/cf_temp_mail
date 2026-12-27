@@ -104,10 +104,11 @@ npm run deploy
 
 ## 启用发信
 
-默认只收信。新建数据库已包含发信表，已有数据库需先执行一次迁移，保留旧邮件。
+默认只收信。新建库用 `init.sql` 即可。从 003 升级须先按顺序各执行一次 004、005；已运行过本 PR 早期版 004 的库**只运行 005**，不要重跑 004。旧邮件和已有记录不删除。
 
 ```bash
 npx wrangler d1 execute temp_mail --remote --file=./schema/migration_004_outbound.sql
+npx wrangler d1 execute temp_mail --remote --file=./schema/migration_005_mail_threads.sql
 ```
 
 以 Resend 为例，先验证发信域名并保留 Cloudflare 收信所用的 MX 记录。在 `wrangler.toml` 现有的 `[vars]` 下加入以下配置。
@@ -129,6 +130,8 @@ npm run deploy
 
 [完整配置与接口说明](outbound.md) 包括 SMTP、Cloudflare、自定义网关和多通道路由。完整地址优先于同域通配规则，未匹配的发件地址会被拒绝。默认每分钟最多提交 10 封。发送记录含正文和收件人，保存在 D1。
 
+发信和发送详情返回本地记录 `id`、渠道回执 `providerId` 和可用时的 RFC `messageId`。例如 Resend 返回的 UUID 是渠道回执，不是邮件头，不能放入 `inReplyTo`；不能确认 RFC ID 时返回 null。外部插件可选传 `fromName`（显示名，不影响路由）、`inReplyTo` 和 `references`（RFC ID 数组）；显式线程头和收件箱 `replyToId` 不可混用。发送记录可用 `GET /api/sent?from=shop%40example.com` 按发件地址精确筛选。
+
 ## 常用 API
 
 所有的请求都需要在 Header 中携带以下之一进行认证：
@@ -145,8 +148,12 @@ npm run deploy
 | :--- | :--- | :--- | :--- | :--- |
 | `page` | `number` | 否 | `1` | 当前页码 |
 | `pageSize` | `number` | 否 | `20` | 每页数量 (最大 100) |
-| `to_address` | `string` | 否 | - | 筛选特定的收件地址 (如 `user@example.com`) |
+| `address` | `string` | 否 | - | 按实际信封收件地址精确筛选（忽略大小写），不受显示名或转发影响。 |
+| `since` | `string` | 否 | - | 仅查询接收时间严格晚于该时间戳的邮件，例如 `2026-01-01T00:00:00.000Z`。 |
+| `to_address` | `string` | 否 | - | 按原有显示 To 头精确筛选，可能含显示名；与 `address` 不同。 |
 | `unread` | `boolean` | 否 | `false` | 仅查看未读邮件 (传 `1`, `true`, `yes`, 或 `on`) |
+
+新收件的 `receivedAt` 使用 Worker 接收时间，不信任发件人提供的 Date。历史时间不回填。增量拉取先取完时间窗口内的分页，再推进时间戳；建议保留短暂重叠，并按本地 `id` 去重，避免同一毫秒的记录丢失。列表和详情均返回 `messageId`、`inReplyTo`（缺失时 null）、`references`（缺失时为空数组）。
 
 **响应示例：**
 ```json

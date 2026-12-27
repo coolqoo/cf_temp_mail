@@ -7,12 +7,16 @@ const { outputFiles } = await build({
     resolveDir: process.cwd(),
     contents: `
       import worker from './src/index.ts';
+      const errors = [];
+      console.error = (...args) => errors.push(args);
       export default {
         async fetch(request, env) {
-          if (new URL(request.url).pathname === '/fixture/incoming') {
+          const path = new URL(request.url).pathname;
+          if (path === '/fixture/logs') return Response.json(errors);
+          if (path === '/fixture/incoming') {
             const tasks = [];
             await worker.email({
-              from: 'sender@example.org', to: 'shop@example.com', raw: request.body
+              from: 'sender@example.org', to: request.headers.get('x-fixture-envelope-to') ?? 'shop@example.com', raw: request.body
             }, env, { waitUntil: task => tasks.push(task) });
             await Promise.all(tasks);
             return new Response('stored');
@@ -49,7 +53,10 @@ export async function fixture(bindings = {}, init = schema) {
       calls.push({ url: request.url, headers: request.headers, body });
       if (body.subject === 'reject') return new Response('sensitive provider error', { status: 403 });
       if (body.subject === 'timeout') return new Response('unconfirmed', { status: 504 });
-      return Response.json({ id: 'upstream-123', status: 'accepted' });
+      return Response.json({ id: 'upstream-123', status: 'accepted',
+        ...(body.subject === 'contract-gateway-rfc-id' && new URL(request.url).hostname === 'gateway.test'
+          ? { messageId: '<confirmed@gateway.test>' } : {}),
+      });
     },
   });
   const db = await mf.getD1Database('DB');

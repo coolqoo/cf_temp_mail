@@ -1,7 +1,9 @@
 import PostalMime, { type Address, type Email } from 'postal-mime';
+import type { SubtleCrypto as WorkerSubtleCrypto } from '@cloudflare/workers-types';
 import { extractVerificationInfo } from './verification';
 import { handleMail } from './mail/service';
 import type { MailEnv } from './mail/types';
+import { isMessageId, parseReferences, withParent } from './mail/threading';
 
 interface Env extends MailEnv {
   APP_NAME?: string;
@@ -20,6 +22,9 @@ interface EmailRecord {
   verification_code: string | null;
   verification_link: string | null;
   reply_to?: string | null;
+  message_id?: string | null;
+  thread_references?: string | null;
+  in_reply_to?: string | null;
 }
 
 interface EmailListItem {
@@ -27,6 +32,10 @@ interface EmailListItem {
   address: string;
   toAddress: string;
   sender: string;
+  replyTo: string | null;
+  messageId: string | null;
+  inReplyTo: string | null;
+  references: string[];
   subject: string;
   receivedAt: string;
   isRead: boolean;
@@ -38,6 +47,23 @@ const JSON_HEADERS = {
   'content-type': 'application/json; charset=utf-8',
   'cache-control': 'no-store',
 };
+
+const v4MailColumns = ['reply_to', 'message_id', 'thread_references'] as const;
+const threadColumns = [...v4MailColumns, 'in_reply_to'] as const;
+type ThreadColumn = (typeof threadColumns)[number];
+
+async function withThreadColumns<T>(run: (columns: readonly ThreadColumn[]) => Promise<T>): Promise<T> {
+  try {
+    return await run(threadColumns);
+  } catch (error) {
+    // Older receive-only deployments remain usable before migrations 004/005.
+    // Retry only a missing optional column, not transient database failures.
+    const missing = error instanceof Error
+      && /no (?:such column:\s*|column named\s+)(?:emails\.)?(reply_to|message_id|thread_references|in_reply_to)\b/i.exec(error.message);
+    if (!missing) throw error;
+    return run(missing[1] === 'in_reply_to' ? v4MailColumns : []);
+  }
+}
 
 export default {
   async email(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext): Promise<void> {
@@ -56,7 +82,7 @@ export default {
       const url = new URL(request.url);
       const pathname = url.pathname.replace(/\/+$/, '') || '/';
       const sending = request.method === 'POST' && pathname === '/api/send';
-      if (!isAuthorized(request, sending ? env.SEND_SECRET ?? env.API_SECRET : env.API_SECRET)) {
+      if (!(await isAuthorized(request, sending ? env.SEND_SECRET ?? env.API_SECRET : env.API_SECRET))) {
         return json({ error: 'Unauthorized' }, 401, request);
       }
 
@@ -96,25 +122,31 @@ async function storeIncomingEmail(message: ForwardableEmailMessage, env: Env): P
   const rawEmail = await new Response(message.raw).arrayBuffer();
   const parsed = await PostalMime.parse(rawEmail);
   const record = normalizeIncomingEmail(message, parsed);
-
-  const replyTo = parsed.replyTo?.[0]?.address || parsed.from?.address || message.from;
-  const columns = 'id, address, to_address, sender, subject, text_body, html_body, received_at, is_read, verification_code, verification_link';
-  const values = [record.id, record.address, record.to_address, record.sender, record.subject,
-    record.text_body, record.html_body, record.received_at, 0, record.verification_code, record.verification_link];
-  try {
-    await env.DB.prepare(
-      `INSERT INTO emails (${columns}, reply_to, message_id, thread_references)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(...values, replyTo, parsed.messageId ?? null, parsed.references ?? parsed.inReplyTo ?? null).run();
-  } catch (error) {
-    // Keep receiving on existing deployments until migration 004 is applied.
-    if (!(error instanceof Error) || !error.message.includes('no column named reply_to')) throw error;
-    await env.DB.prepare(`INSERT INTO emails (${columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(...values).run();
-  }
+  const parent = isMessageId(parsed.inReplyTo) ? parsed.inReplyTo : null;
+  // RFC 5322 also permits several In-Reply-To IDs. Preserve all valid parents
+  // in References, but never invent a unique inReplyTo when the source is ambiguous.
+  const references = withParent([
+    ...parseReferences(parsed.references),
+    ...parseReferences(parsed.inReplyTo),
+  ], parent);
+  const thread = {
+    reply_to: parsed.replyTo?.[0]?.address || parsed.from?.address || message.from,
+    message_id: isMessageId(parsed.messageId) ? parsed.messageId : null,
+    thread_references: references.join(' ') || null,
+    in_reply_to: parent,
+  };
+  await withThreadColumns((extras) => {
+    const columns = [...Object.keys(record), ...extras];
+    // Stamp the actual database insert. MIME Date is sender-controlled and a
+    // slow-to-parse or delayed email must not fall behind a poller's watermark.
+    return env.DB.prepare(
+      `INSERT INTO emails (received_at, ${columns.join(', ')})
+       VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ${columns.map(() => '?').join(', ')})`,
+    ).bind(...Object.values(record), ...extras.map((key) => thread[key])).run();
+  });
 }
 
-function normalizeIncomingEmail(message: ForwardableEmailMessage, parsed: Email): EmailRecord {
+function normalizeIncomingEmail(message: ForwardableEmailMessage, parsed: Email): Omit<EmailRecord, 'received_at'> {
   const actualTo = parsed.to?.length
     ? parsed.to.map((addr) => formatMailbox(addr.name, addr.address)).join(', ')
     : message.to;
@@ -128,13 +160,12 @@ function normalizeIncomingEmail(message: ForwardableEmailMessage, parsed: Email)
 
   return {
     id: crypto.randomUUID(),
-    address: message.to,
+    address: message.to.trim().toLowerCase(),
     to_address: actualTo,
     sender: stringifyAddress(parsed.from) || message.from,
     subject,
     text_body: textBody,
     html_body: htmlBody,
-    received_at: normalizeDate(parsed.date),
     is_read: 0,
     verification_code: verification.verificationCode,
     verification_link: verification.verificationLink,
@@ -146,6 +177,8 @@ async function handleListEmails(request: Request, env: Env, url: URL): Promise<R
   const pageSize = clampInteger(url.searchParams.get('pageSize'), 20, 1, 100);
   const offset = (page - 1) * pageSize;
   const toAddress = url.searchParams.get('to_address')?.trim();
+  const address = url.searchParams.get('address')?.trim().toLowerCase();
+  const since = url.searchParams.get('since');
   const unreadOnly = parseBooleanFlag(url.searchParams.get('unread'));
   const whereClauses: string[] = [];
   const whereParams: Array<string | number> = [];
@@ -153,6 +186,22 @@ async function handleListEmails(request: Request, env: Env, url: URL): Promise<R
   if (toAddress) {
     whereClauses.push(`to_address = ?${whereParams.length + 1}`);
     whereParams.push(toAddress);
+  }
+
+  if (address !== undefined) {
+    // Match the envelope, not the untrusted/display-formatted MIME To header.
+    if (!address || address.length > 254 || !/^[^\s@<>\x00-\x1f\x7f]+@[^\s@<>\x00-\x1f\x7f]+$/.test(address)) {
+      return json({ error: 'address must be a bare envelope email address.' }, 400, request);
+    }
+    whereClauses.push(`address COLLATE NOCASE = ?${whereParams.length + 1}`);
+    whereParams.push(address);
+  }
+
+  if (since !== null) {
+    const timestamp = parseSince(since);
+    if (!timestamp) return json({ error: 'since must be an ISO timestamp with a time zone.' }, 400, request);
+    whereClauses.push(`received_at > ?${whereParams.length + 1}`);
+    whereParams.push(timestamp);
   }
 
   if (unreadOnly) {
@@ -164,16 +213,16 @@ async function handleListEmails(request: Request, env: Env, url: URL): Promise<R
   const limitParamIndex = whereParams.length + 1;
   const offsetParamIndex = whereParams.length + 2;
 
-  const rowsResult = await env.DB
+  const rowsResult = await withThreadColumns((extras) => env.DB
     .prepare(
-      `SELECT id, address, to_address, sender, subject, received_at, is_read, verification_code, verification_link
+      `SELECT id, address, to_address, sender, subject, received_at, is_read, verification_code, verification_link${extras.map((key) => ', ' + key).join('')}
        FROM emails
        ${whereSql}
-       ORDER BY received_at DESC
+       ORDER BY received_at DESC, rowid ASC
        LIMIT ?${limitParamIndex} OFFSET ?${offsetParamIndex}`
     )
     .bind(...whereParams, pageSize + 1, offset)
-    .all<Pick<EmailRecord, 'id' | 'address' | 'to_address' | 'sender' | 'subject' | 'received_at' | 'is_read' | 'verification_code' | 'verification_link'>>();
+    .all<Omit<EmailRecord, 'text_body' | 'html_body'>>());
 
   const fetchedRows = rowsResult.results ?? [];
   const hasMore = fetchedRows.length > pageSize;
@@ -218,18 +267,9 @@ async function handleGetEmail(request: Request, env: Env, id: string): Promise<R
 
   return json(
     {
-      id: record.id,
-      address: record.address,
-      toAddress: record.to_address,
-      sender: record.sender,
-      replyTo: record.reply_to ?? null,
-      subject: record.subject,
+      ...mapListItem(record),
       textBody: record.text_body,
       htmlBody: record.html_body,
-      receivedAt: record.received_at,
-      isRead: Boolean(record.is_read),
-      verificationCode: record.verification_code,
-      verificationLink: record.verification_link,
     },
     200,
     request,
@@ -266,12 +306,16 @@ async function handleDeleteEmail(request: Request, env: Env, id: string): Promis
   });
 }
 
-function mapListItem(row: Pick<EmailRecord, 'id' | 'address' | 'to_address' | 'sender' | 'subject' | 'received_at' | 'is_read' | 'verification_code' | 'verification_link'>): EmailListItem {
+function mapListItem(row: Omit<EmailRecord, 'text_body' | 'html_body'>): EmailListItem {
   return {
     id: row.id,
     address: row.address,
     toAddress: row.to_address,
     sender: row.sender,
+    replyTo: row.reply_to ?? null,
+    messageId: isMessageId(row.message_id) ? row.message_id : null,
+    inReplyTo: isMessageId(row.in_reply_to) ? row.in_reply_to : null,
+    references: withParent(parseReferences(row.thread_references), row.in_reply_to),
     subject: row.subject,
     receivedAt: row.received_at,
     isRead: Boolean(row.is_read),
@@ -285,13 +329,15 @@ function normalizeBody(value?: string): string | null {
   return trimmed ? trimmed : null;
 }
 
-function normalizeDate(value?: string): string {
-  if (!value) {
-    return new Date().toISOString();
-  }
-
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
+function parseSince(value: string): string | null {
+  // SQLite compares canonical UTC millisecond strings; reject ambiguous local dates.
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!match) return null;
+  const timestamp = Date.parse(value);
+  const local = new Date(match[1] + 'Z');
+  if (!Number.isFinite(timestamp) || !Number.isFinite(local.getTime()) || local.toISOString().slice(0, 19) !== match[1]) return null;
+  const utc = new Date(timestamp).toISOString();
+  return utc.length === 24 ? utc : null; // An offset must not produce a signed, non-sortable year.
 }
 
 function stringifyAddress(address?: Address): string {
@@ -340,18 +386,22 @@ function parseBooleanFlag(value: string | null): boolean {
   return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on';
 }
 
-function isAuthorized(request: Request, secret: string | undefined): boolean {
-  if (!secret) {
-    return false;
-  }
-
+const credentialEncoder = new TextEncoder();
+async function isAuthorized(request: Request, secret: string | undefined): Promise<boolean> {
+  if (!secret) return false;
   const authHeader = request.headers.get('authorization');
-  if (authHeader?.startsWith('Bearer ')) {
-    return authHeader.slice(7).trim() === secret;
-  }
+  const supplied = authHeader?.startsWith('Bearer ')
+    ? authHeader.slice(7).trim()
+    : request.headers.get('x-api-key');
+  if (supplied === null) return false;
 
-  const apiKey = request.headers.get('x-api-key');
-  return apiKey === secret;
+  // Workers' timingSafeEqual requires equal-sized inputs.
+  const [expected, actual] = await Promise.all([
+    crypto.subtle.digest('SHA-256', credentialEncoder.encode(secret)),
+    crypto.subtle.digest('SHA-256', credentialEncoder.encode(supplied)),
+  ]);
+  const subtle = crypto.subtle as SubtleCrypto & Pick<WorkerSubtleCrypto, 'timingSafeEqual'>;
+  return subtle.timingSafeEqual(expected, actual);
 }
 
 function json(payload: unknown, status: number, request: Request): Response {

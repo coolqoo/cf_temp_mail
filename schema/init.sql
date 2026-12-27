@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS emails (
   verification_link TEXT,
   reply_to TEXT,
   message_id TEXT,
-  thread_references TEXT
+  thread_references TEXT,
+  in_reply_to TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_emails_received_at_desc
@@ -27,6 +28,9 @@ CREATE INDEX IF NOT EXISTS idx_emails_to_address_received_at_desc
 CREATE INDEX IF NOT EXISTS idx_emails_to_address_is_read_received_at_desc
   ON emails(to_address, is_read, received_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_emails_envelope_received
+  ON emails(address COLLATE NOCASE, received_at DESC);
+
 CREATE TABLE IF NOT EXISTS sent_emails (
   id TEXT PRIMARY KEY,
   request_key TEXT UNIQUE,
@@ -34,7 +38,11 @@ CREATE TABLE IF NOT EXISTS sent_emails (
   provider_id TEXT,
   message TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('sending', 'accepted', 'failed', 'unknown')),
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  message_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_sent_created_at ON sent_emails(created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_sent_sender_created
+  ON sent_emails(json_extract(message, '$.from') COLLATE NOCASE, created_at DESC);

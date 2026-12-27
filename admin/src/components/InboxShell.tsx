@@ -36,10 +36,14 @@ export default function InboxShell() {
     const controller = new AbortController();
     mailConfig(apiBaseUrl, apiSecret, controller.signal)
       .then((data) => {
-        if (!controller.signal.aborted) setConfig(data);
+        if (controller.signal.aborted) return;
+        setConfig(data);
+        setConfigError(false);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setConfigError(true);
+        if (controller.signal.aborted) return;
+        setConfig(null);
+        setConfigError(true);
       });
     return () => controller.abort();
   }, [apiBaseUrl, apiSecret]);

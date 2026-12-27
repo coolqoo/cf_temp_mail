@@ -1,8 +1,28 @@
 import { getMailConfig } from './config';
-import { isMailbox, isObject, MailError, Rejected, type MailEnv, type Message } from './types';
+import { isMessageId, maxReferenceCount, maxReferencesLength, parseReferences, withParent } from './threading';
+import { isMailbox, isObject, MailError, ProviderFailure, type MailEnv, type Message, type Receipt } from './types';
 
 type Config = NonNullable<ReturnType<typeof getMailConfig>>;
-const fields = new Set(['from', 'to', 'subject', 'text', 'html', 'replyTo', 'replyToId']);
+const fields = new Set([
+  'from', 'fromName', 'to', 'subject', 'text', 'html', 'replyTo', 'replyToId', 'inReplyTo', 'references',
+]);
+
+function explicitThread(inReplyTo: unknown, references: unknown): Message['headers'] {
+  if (inReplyTo !== undefined && !isMessageId(inReplyTo)) {
+    throw new MailError(400, 'Invalid inReplyTo Message-ID.');
+  }
+  if (references !== undefined && (!Array.isArray(references) ||
+    references.length > maxReferenceCount || !references.every(isMessageId) ||
+    references.join(' ').length > maxReferencesLength)) {
+    throw new MailError(400, 'Invalid References list.');
+  }
+  const ids = [...new Set<string>((references ?? []).filter((entry: string) => entry !== inReplyTo))];
+  if (inReplyTo) ids.push(inReplyTo);
+  if (ids.length > maxReferenceCount || ids.join(' ').length > maxReferencesLength) {
+    throw new MailError(400, 'References including parent exceed the limit.');
+  }
+  if (ids.length) return { ...(inReplyTo ? { 'In-Reply-To': inReplyTo } : {}), References: ids.join(' ') };
+}
 
 async function readMessage(request: Request) {
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -32,9 +52,13 @@ async function readMessage(request: Request) {
   if (!isObject(data) || Object.keys(data).some((key) => !fields.has(key))) {
     throw new MailError(400, 'Unsupported message fields.');
   }
-  const { from, to, subject, text, html, replyTo, replyToId } = data;
+  const { from, fromName, to, subject, text, html, replyTo, replyToId, inReplyTo, references } = data;
   if (!isMailbox(from) || (replyTo !== undefined && !isMailbox(replyTo))) {
     throw new MailError(400, 'Invalid From or Reply-To address.');
+  }
+  if (fromName !== undefined && (typeof fromName !== 'string' || !fromName.trim() ||
+    fromName.length > 128 || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(fromName))) {
+    throw new MailError(400, 'Provide a single-line From display name of up to 128 characters.');
   }
   if (!Array.isArray(to) || !to.length || to.length > 10 || !to.every(isMailbox)) {
     throw new MailError(400, 'Include 1–10 recipient email addresses.');
@@ -57,7 +81,13 @@ async function readMessage(request: Request) {
   if (replyToId !== undefined && (typeof replyToId !== 'string' || !replyToId || replyToId.length > 128)) {
     throw new MailError(400, 'Invalid original message ID.');
   }
-  const message: Message = { from, to: [...new Set(to)], subject, text, html, replyTo };
+  if (replyToId !== undefined && (inReplyTo !== undefined || references !== undefined)) {
+    throw new MailError(400, 'Use replyToId or explicit thread IDs, not both.');
+  }
+  const message: Message = {
+    from, fromName, to: [...new Set(to)], subject, text, html, replyTo,
+    headers: explicitThread(inReplyTo, references),
+  };
   return { message, replyToId };
 }
 
@@ -67,39 +97,37 @@ async function threadHeaders(db: D1Database, id: string) {
     .bind(id)
     .first<{ message_id: string | null; thread_references: string | null }>();
   if (!source) throw new MailError(404, 'The original message was deleted.');
-  // Only use bounded, single-line identifiers from untrusted inbound mail.
-  const valid = (id: string) => id.length <= 252 && /^<[!-~]+>$/.test(id) && /^<[^<>@]+@[^<>@]+>$/.test(id);
   const parent = source.message_id;
-  if (!parent || !valid(parent)) return;
-  // Reserve space for a separator and the parent on the single References line.
-  const remaining = 900 - parent.length - 1;
-  const tail = (source.thread_references ?? '').slice(-remaining);
-  const references = [...tail.split(/\s+/).filter(valid), parent].join(' ');
-  return { 'In-Reply-To': parent, References: references };
+  if (!isMessageId(parent)) return;
+  const refs = withParent(parseReferences(source.thread_references), parent);
+  return { 'In-Reply-To': parent, References: refs.join(' ') };
 }
 
-type Attempt = { id: string; message: string; status: 'sending' | 'accepted' | 'failed' | 'unknown' };
+type Attempt = Receipt & { id: string; message: string; status: 'sending' | 'accepted' | 'failed' | 'unknown' };
+const noReceipt: Receipt = { providerId: null, messageId: null };
+const idsColumn = 'provider_id AS providerId, message_id AS messageId';
 
 // A disconnected Worker may be interrupted after the provider accepts DATA.
 // An expired reservation is never released for another send.
 const statusColumn = `CASE WHEN status = 'sending' AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 minutes')
   THEN 'unknown' ELSE status END AS status`;
 
-function result(id: string, status: Attempt['status']) {
+function result(id: string, status: Attempt['status'], { providerId, messageId }: Receipt) {
+  const body = { id, status, providerId, messageId };
   switch (status) {
     case 'accepted':
-      return { code: 202, body: { id, status } };
+      return { code: 202, body };
     case 'failed':
       return {
         code: 502,
-        body: { id, status, error: 'Sending failed. Check the address and provider settings.' },
+        body: { ...body, error: 'Sending failed. Check the address and provider settings.' },
       };
     case 'sending':
-      return { code: 409, body: { id, status, error: 'Submission already in progress. Check Sent.' } };
+      return { code: 409, body: { ...body, error: 'Submission already in progress. Check Sent.' } };
     case 'unknown':
       return {
         code: 502,
-        body: { id, status, error: 'Submission unconfirmed. Check the provider before resending.' },
+        body: { ...body, error: 'Submission unconfirmed. Check the provider before resending.' },
       };
   }
 }
@@ -120,8 +148,8 @@ async function send(request: Request, db: D1Database, config: Config) {
   // in the same SQLite statement, including for simultaneous submissions.
   const reserved = await db
     .prepare(
-      `INSERT INTO sent_emails (id, request_key, provider, message, status, created_at)
-     SELECT ?, ?, ?, ?, 'sending', ?
+      `INSERT INTO sent_emails (id, request_key, provider, message, status, created_at, message_id)
+     SELECT ?, ?, ?, ?, 'sending', ?, NULL
      WHERE (SELECT count(*) FROM sent_emails WHERE created_at > ?) < ?
      ON CONFLICT(request_key) DO NOTHING`,
     )
@@ -139,51 +167,60 @@ async function send(request: Request, db: D1Database, config: Config) {
     const prior =
       key &&
       (await db
-        .prepare(`SELECT id, message, ${statusColumn} FROM sent_emails WHERE request_key = ?`)
+        .prepare(`SELECT id, message, ${statusColumn}, ${idsColumn} FROM sent_emails WHERE request_key = ?`)
         .bind(key)
         .first<Attempt>());
     if (!prior) throw new MailError(429, 'Sending limit reached. Wait one minute.');
     if (prior.message !== payload)
       throw new MailError(409, 'Idempotency-Key already used for another message.');
-    return result(prior.id, prior.status);
+    return result(prior.id, prior.status, prior);
   }
 
   let status: Attempt['status'] = 'accepted';
-  let providerId = null;
+  let receipt = noReceipt;
   try {
-    providerId = await route.provider.send(message, id);
+    receipt = await route.provider.send(message, id);
   } catch (error) {
-    status = error instanceof Rejected ? 'failed' : 'unknown';
+    const failure = error instanceof ProviderFailure ? error : undefined;
+    status = failure?.status ?? 'unknown';
+    console.error({
+      id, provider: route.provider.kind, status,
+      reason: failure?.reason ?? 'provider_unconfirmed', upstreamStatus: failure?.upstreamStatus,
+    });
   }
   try {
     await db
-      .prepare('UPDATE sent_emails SET status = ?, provider_id = ? WHERE id = ?')
-      .bind(status, providerId, id)
+      .prepare('UPDATE sent_emails SET status = ?, provider_id = ?, message_id = ? WHERE id = ?')
+      .bind(status, receipt.providerId, receipt.messageId, id)
       .run();
   } catch {
     // Keep the reservation even when the final update couldn't be persisted.
-    return result(id, 'unknown');
+    console.error({ id, provider: route.provider.kind, status: 'unknown', reason: 'd1_finalize' });
+    return result(id, 'unknown', noReceipt);
   }
-  return result(id, status);
+  return result(id, status, receipt);
 }
 
 async function history(db: D1Database, url: URL, id?: string) {
   if (id) {
     const row = await db
-      .prepare(`SELECT id, ${statusColumn}, created_at AS createdAt, message FROM sent_emails WHERE id = ?`)
+      .prepare(`SELECT id, ${statusColumn}, ${idsColumn}, created_at AS createdAt, message FROM sent_emails WHERE id = ?`)
       .bind(id)
       .first<Attempt & { createdAt: string }>();
     if (!row) throw new MailError(404, 'Sent message not found.');
     return { ...row, message: JSON.parse(row.message) };
   }
   const page = Math.max(1, Math.min(1000000, parseInt(url.searchParams.get('page') ?? '', 10) || 1));
+  const from = url.searchParams.get('from');
+  if (from !== null && !isMailbox(from)) throw new MailError(400, 'Invalid from filter.');
+  const filter = from === null ? '' : " WHERE json_extract(message, '$.from') COLLATE NOCASE = ?";
   const rows = await db
     .prepare(
-      `SELECT id, ${statusColumn}, created_at AS createdAt, json_extract(message, '$.from') AS sender,
+      `SELECT id, ${statusColumn}, ${idsColumn}, created_at AS createdAt, json_extract(message, '$.from') AS sender,
        json_extract(message, '$.to') AS recipients, json_extract(message, '$.subject') AS subject
-     FROM sent_emails ORDER BY created_at DESC, rowid DESC LIMIT 21 OFFSET ?`,
+     FROM sent_emails${filter} ORDER BY created_at DESC, rowid DESC LIMIT 21 OFFSET ?`,
     )
-    .bind((page - 1) * 20)
+    .bind(...(from === null ? [] : [from]), (page - 1) * 20)
     .all<{ recipients: string }>();
   const items = rows.results
     .slice(0, 20)

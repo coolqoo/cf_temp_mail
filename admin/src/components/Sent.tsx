@@ -16,7 +16,9 @@ function SentBody({ item }: { item: SentItem }) {
     const controller = new AbortController();
     sentDetail(apiBaseUrl, apiSecret, item.id, controller.signal)
       .then((data) => {
-        if (!controller.signal.aborted) setMessage(data);
+        if (controller.signal.aborted) return;
+        setMessage(data);
+        setError(false);
       })
       .catch(() => {
         if (!controller.signal.aborted) setError(true);
@@ -66,7 +68,9 @@ export default function Sent({
     const controller = new AbortController();
     sentPage(apiBaseUrl, apiSecret, page, controller.signal)
       .then((data) => {
-        if (!controller.signal.aborted) setResult(data);
+        if (controller.signal.aborted) return;
+        setResult(data);
+        setError(false);
       })
       .catch(() => {
         if (!controller.signal.aborted) setError(true);

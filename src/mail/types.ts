@@ -13,6 +13,7 @@ export interface MailEnv {
 
 export interface Message {
   from: string;
+  fromName?: string;
   to: string[];
   subject: string;
   text?: string;
@@ -21,8 +22,20 @@ export interface Message {
   headers?: Record<string, string>;
 }
 
+// The provider's opaque tracking ID is not necessarily an RFC Message-ID.
+export interface Receipt {
+  providerId: string | null;
+  messageId: string | null;
+}
+
 export interface MailProvider {
-  send(message: Message, id: string): Promise<string | null>;
+  readonly kind: 'smtp' | 'resend' | 'custom' | 'cloudflare';
+  send(message: Message, id: string): Promise<Receipt>;
+}
+
+// A quoted display name can contain punctuation; only the validated bare mailbox is used for routing.
+export function formatNamedAddress(name: string, address: string) {
+  return `"${name.replace(/["\\]/g, '\\$&')}" <${address}>`;
 }
 
 export class MailError extends Error {
@@ -34,8 +47,23 @@ export class MailError extends Error {
   }
 }
 
-// A definite rejection is different from losing the response after submission.
-export class Rejected extends Error {}
+// Only our own stage names and numeric or allowlisted upstream codes may reach logs.
+// Never pass upstream response text, SMTP commands, request data or thrown Error.message.
+export type FailureReason =
+  | 'http_request' | 'http_response' | 'http_acknowledgement'
+  | 'smtp_connect' | 'smtp_greeting' | 'smtp_ehlo' | 'smtp_tls'
+  | 'smtp_auth' | 'smtp_envelope_from' | 'smtp_recipient' | 'smtp_data' | 'smtp_submission'
+  | 'cloudflare_rejected' | 'cloudflare_unconfirmed';
+
+export class ProviderFailure extends Error {
+  constructor(
+    readonly status: 'failed' | 'unknown',
+    readonly reason: FailureReason,
+    readonly upstreamStatus?: number | string,
+  ) {
+    super(reason);
+  }
+}
 
 export function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

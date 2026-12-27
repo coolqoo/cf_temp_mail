@@ -26,7 +26,12 @@ export function connect({ hostname }, { secureTransport }) {
             return reply(hostname === 'login.test' ? '250 AUTH LOGIN' : '250 AUTH PLAIN');
           }
           if (line === 'STARTTLS') return reply('220 Go ahead');
-          if (line.startsWith('AUTH PLAIN')) return reply('235 OK');
+          if (line.startsWith('AUTH PLAIN')) {
+            return reply(hostname === 'smtp-auth-denied.test' ? '535 sensitive provider error' : '235 OK');
+          }
+          if (line.startsWith('MAIL FROM:') && hostname === 'smtp-sender-denied.test') {
+            return reply('550 sensitive provider error');
+          }
           if (line === 'AUTH LOGIN') {
             challenge = 2;
             return reply('334 Username');

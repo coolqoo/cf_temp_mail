@@ -25,7 +25,8 @@ async function setup(t, ...args) {
 test('disabled by default and inbox survives migration from an old database', async (t) => {
   const old = schema
     .split('CREATE TABLE IF NOT EXISTS sent_emails')[0]
-    .replace(/verification_link TEXT,[^)]*/, 'verification_link TEXT\n');
+    .replace(/verification_link TEXT,[^)]*/, 'verification_link TEXT\n')
+    .replace(/CREATE INDEX IF NOT EXISTS idx_emails_envelope_received[^;]+;/, '');
   const { db, send, api, calls } = await setup(t, {}, old);
   assert.equal((await send(message)).status, 403);
   assert.deepEqual((await (await api('/api/mail/config')).json()).senders, []);
@@ -37,6 +38,11 @@ test('disabled by default and inbox survives migration from an old database', as
   const list = await (await api('/api/emails')).json();
   assert.equal(list.items[0].subject, 'Hello');
   assert.equal((await (await api('/api/emails/' + list.items[0].id)).json()).replyTo, null);
+  await execute(db, await readFile('schema/migration_005_mail_threads.sql', 'utf8'));
+  const migrated = (await (await api('/api/emails?address=shop%40example.com')).json()).items[0];
+  assert.equal(migrated.id, list.items[0].id);
+  assert.equal(migrated.messageId, null);
+  assert.deepEqual(migrated.references, []);
   assert.equal(calls.length, 0);
 });
 
