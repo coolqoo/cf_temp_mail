@@ -1,5 +1,10 @@
-import { useEffect, useRef, useState } from "react";
-import { useAppContext } from "../context";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useAppActions,
+  useEmailDetail,
+  useEmailList,
+  useMailboxes,
+} from "../context";
 import { useI18n } from "../i18n";
 import { useTheme } from "../theme";
 import type { Email } from "../types";
@@ -16,7 +21,7 @@ import CopyButton from "./CopyButton";
 import Icon from "./Icon";
 import "./DetailPane.css";
 
-export default function DetailPane({
+const DetailPane = memo(function DetailPane({
   onBack,
   onReply,
   onCompose,
@@ -30,8 +35,8 @@ export default function DetailPane({
     selectedEmailId,
     isLoadingDetail,
     detailError,
-    refreshDetail,
-  } = useAppContext();
+  } = useEmailDetail();
+  const { refreshDetail } = useAppActions();
   const { t } = useI18n();
 
   const anchorRef = useRef<HTMLDivElement>(null);
@@ -131,6 +136,66 @@ export default function DetailPane({
       )}
     </section>
   );
+});
+
+export default DetailPane;
+
+function MessagePositionLabel({ emailId }: { emailId: string }) {
+  const { emails } = useEmailList();
+  const { t } = useI18n();
+  const index = emails.findIndex((item) => item.id === emailId);
+
+  return (
+    <span className="detail-toolbar-label tabular">
+      {index >= 0
+        ? t.detail.messageOf(index + 1, emails.length)
+        : t.detail.openMessage}
+    </span>
+  );
+}
+
+function MessageNavButtons({
+  emailId,
+  disabled,
+}: {
+  emailId: string;
+  disabled: boolean;
+}) {
+  const { emails } = useEmailList();
+  const { selectEmail } = useAppActions();
+  const { t } = useI18n();
+  const index = emails.findIndex((item) => item.id === emailId);
+  const prevEmail = index > 0 ? emails[index - 1] : undefined;
+  const nextEmail = index >= 0 ? emails[index + 1] : emails[0];
+
+  return (
+    <>
+      <button
+        type="button"
+        className="icon-button"
+        aria-label={t.detail.prevMessage}
+        title={t.detail.prevMessage}
+        disabled={!prevEmail || disabled}
+        onClick={() => prevEmail && selectEmail(prevEmail.id)}
+      >
+        <Icon
+          name="chevron"
+          size={16}
+          style={{ transform: "rotate(180deg)" }}
+        />
+      </button>
+      <button
+        type="button"
+        className="icon-button"
+        aria-label={t.detail.nextMessage}
+        title={t.detail.nextMessage}
+        disabled={!nextEmail || disabled}
+        onClick={() => nextEmail && selectEmail(nextEmail.id)}
+      >
+        <Icon name="chevron" size={16} />
+      </button>
+    </>
+  );
 }
 
 function MessageContent({
@@ -142,17 +207,10 @@ function MessageContent({
   onBack: () => void;
   onReply?: (email: Email) => void;
 }) {
-  const {
-    emails,
-    selectEmail,
-    markAsRead,
-    markOpenedEmailRead,
-    removeEmail,
-    isMutating,
-    updatingReadIds,
-    savedMailboxes,
-    addMailbox,
-  } = useAppContext();
+  const { isMutating, updatingReadIds } = useEmailDetail();
+  const { savedMailboxes } = useMailboxes();
+  const { markAsRead, markOpenedEmailRead, removeEmail, addMailbox } =
+    useAppActions();
   const { theme } = useTheme();
   const { locale, t } = useI18n();
   const updatingRead = updatingReadIds.includes(email.id);
@@ -178,9 +236,6 @@ function MessageContent({
   const [deleteError, setDeleteError] = useState("");
   const tabsRef = useRef<HTMLDivElement>(null);
 
-  const index = emails.findIndex((item) => item.id === email.id);
-  const prevEmail = index > 0 ? emails[index - 1] : undefined;
-  const nextEmail = index >= 0 ? emails[index + 1] : emails[0];
   const name = senderName(email.sender, t.common.unknownSender);
   const addr = senderAddress(email.sender);
   const verificationLink = safeLink(email.verificationLink);
@@ -191,9 +246,19 @@ function MessageContent({
   )
     .trim()
     .toLowerCase();
-  const canPinEnvelope =
-    isValidBareEmail(envelopeAddress) &&
-    !savedMailboxes.some((mb) => mb.address === envelopeAddress);
+  const canPinEnvelope = useMemo(
+    () =>
+      isValidBareEmail(envelopeAddress) &&
+      !savedMailboxes.some((mb) => mb.address === envelopeAddress),
+    [envelopeAddress, savedMailboxes],
+  );
+  const htmlDocument = useMemo(
+    () =>
+      mode === "html" && email.htmlBody
+        ? emailDocument(email.htmlBody, theme === "dark")
+        : "",
+    [mode, email.htmlBody, theme],
+  );
 
   const chooseTab = (event: React.KeyboardEvent) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
@@ -228,11 +293,7 @@ function MessageContent({
             <Icon name="back" size={16} />
             {t.common.back}
           </button>
-          <span className="detail-toolbar-label tabular">
-            {index >= 0
-              ? t.detail.messageOf(index + 1, emails.length)
-              : t.detail.openMessage}
-          </span>
+          <MessagePositionLabel emailId={email.id} />
         </div>
         <div className="detail-toolbar-actions">
           {onReply && (
@@ -246,30 +307,7 @@ function MessageContent({
               {t.detail.reply}
             </button>
           )}
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={t.detail.prevMessage}
-            title={t.detail.prevMessage}
-            disabled={!prevEmail || isMutating}
-            onClick={() => prevEmail && selectEmail(prevEmail.id)}
-          >
-            <Icon
-              name="chevron"
-              size={16}
-              style={{ transform: "rotate(180deg)" }}
-            />
-          </button>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={t.detail.nextMessage}
-            title={t.detail.nextMessage}
-            disabled={!nextEmail || isMutating}
-            onClick={() => nextEmail && selectEmail(nextEmail.id)}
-          >
-            <Icon name="chevron" size={16} />
-          </button>
+          <MessageNavButtons emailId={email.id} disabled={isMutating} />
           <span className="toolbar-sep" aria-hidden="true" />
           <button
             type="button"
@@ -481,7 +519,7 @@ function MessageContent({
           {mode === "html" && email.htmlBody ? (
             <iframe
               className="html-viewer"
-              srcDoc={emailDocument(email.htmlBody, theme === "dark")}
+              srcDoc={htmlDocument}
               sandbox=""
               referrerPolicy="no-referrer"
               title={t.detail.iframeTitle}

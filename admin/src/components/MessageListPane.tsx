@@ -1,8 +1,14 @@
-import { useEffect, useState, type RefObject } from "react";
+import { memo, useEffect, useState, type RefObject } from "react";
 import { sentPage } from "../api";
-import { useAppContext } from "../context";
-import { useI18n } from "../i18n";
-import type { MailConfig, MailScope, SentItem, SentPage } from "../types";
+import {
+  useAppActions,
+  useAuth,
+  useEmailDetail,
+  useEmailList,
+  useMailboxes,
+} from "../context";
+import { useI18n, type Locale } from "../i18n";
+import type { Email, MailConfig, MailScope, SentItem, SentPage } from "../types";
 import {
   dateGroupLabel,
   fullDate,
@@ -17,7 +23,7 @@ import CopyButton from "./CopyButton";
 import Icon from "./Icon";
 import "./MessageListPane.css";
 
-export default function MessageListPane({
+const MessageListPane = memo(function MessageListPane({
   scope,
   listRef,
   config,
@@ -42,9 +48,8 @@ export default function MessageListPane({
   onOpenSent: (item: SentItem) => void;
   onCompose?: (defaultFrom?: string) => void;
 }) {
+  const { apiBaseUrl, apiSecret } = useAuth();
   const {
-    apiBaseUrl,
-    apiSecret,
     emails,
     isLoadingList,
     totalEmails,
@@ -55,15 +60,12 @@ export default function MessageListPane({
     filterAddress,
     filterToAddress,
     filterUnreadOnly,
-    selectedEmailId,
-    nextPage,
-    prevPage,
-    setFilters,
     error,
-    refreshList,
-    savedMailboxes,
-    addMailbox,
-  } = useAppContext();
+  } = useEmailList();
+  const { selectedEmailId } = useEmailDetail();
+  const { savedMailboxes } = useMailboxes();
+  const { nextPage, prevPage, setFilters, refreshList, addMailbox } =
+    useAppActions();
   const { locale, t } = useI18n();
 
   const [quickInput, setQuickInput] = useState("");
@@ -544,72 +546,20 @@ export default function MessageListPane({
         ) : (
           <ul>
             {emails.map((email, index) => {
-              const name = senderName(email.sender, t.common.unknownSender);
               const previous = emails[index - 1];
               const dateKey = new Date(email.receivedAt).toDateString();
               const showDivider =
                 !previous ||
                 new Date(previous.receivedAt).toDateString() !== dateKey;
               return (
-                <li key={email.id}>
-                  {showDivider && (
-                    <div className="date-group-label">
-                      {dateGroupLabel(email.receivedAt, locale, t.common.today)}
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    className={`email-row${!email.isRead ? " unread" : ""}${selectedEmailId === email.id ? " selected" : ""}`}
-                    aria-current={
-                      selectedEmailId === email.id ? "true" : undefined
-                    }
-                    onClick={() => onOpenEmail(email.id)}
-                  >
-                    <span
-                      className={`sender-avatar ${senderColor(email.sender)}`}
-                      aria-hidden="true"
-                    >
-                      {name.slice(0, 1).toUpperCase()}
-                    </span>
-                    <span className="email-row-body">
-                      <span className="email-row-top">
-                        <span className="email-sender truncate">{name}</span>
-                        <time
-                          className="email-time tabular"
-                          dateTime={email.receivedAt}
-                          title={fullDate(
-                            email.receivedAt,
-                            locale,
-                            t.common.unknownDate,
-                          )}
-                        >
-                          {shortDate(
-                            email.receivedAt,
-                            locale,
-                            t.common.unknownDate,
-                          )}
-                        </time>
-                      </span>
-                      <span className="email-subject truncate">
-                        {email.subject || t.common.noSubject}
-                      </span>
-                      <span className="email-row-meta">
-                        <span className="truncate">
-                          {email.toAddress || email.address}
-                        </span>
-                        {email.verificationCode && (
-                          <span
-                            className="email-code-preview mono"
-                            title={t.list.codeTitle}
-                          >
-                            <Icon name="key" size={12} />
-                            {email.verificationCode}
-                          </span>
-                        )}
-                      </span>
-                    </span>
-                  </button>
-                </li>
+                <EmailRow
+                  key={email.id}
+                  email={email}
+                  isSelected={selectedEmailId === email.id}
+                  showDivider={showDivider}
+                  locale={locale}
+                  onOpenEmail={onOpenEmail}
+                />
               );
             })}
           </ul>
@@ -721,7 +671,76 @@ export default function MessageListPane({
       </div>
     </section>
   );
-}
+});
+
+export default MessageListPane;
+
+const EmailRow = memo(function EmailRow({
+  email,
+  isSelected,
+  showDivider,
+  locale,
+  onOpenEmail,
+}: {
+  email: Email;
+  isSelected: boolean;
+  showDivider: boolean;
+  locale: Locale;
+  onOpenEmail: (id: string) => void;
+}) {
+  const { t } = useI18n();
+  const name = senderName(email.sender, t.common.unknownSender);
+
+  return (
+    <li>
+      {showDivider && (
+        <div className="date-group-label">
+          {dateGroupLabel(email.receivedAt, locale, t.common.today)}
+        </div>
+      )}
+      <button
+        type="button"
+        className={`email-row${!email.isRead ? " unread" : ""}${isSelected ? " selected" : ""}`}
+        aria-current={isSelected ? "true" : undefined}
+        onClick={() => onOpenEmail(email.id)}
+      >
+        <span
+          className={`sender-avatar ${senderColor(email.sender)}`}
+          aria-hidden="true"
+        >
+          {name.slice(0, 1).toUpperCase()}
+        </span>
+        <span className="email-row-body">
+          <span className="email-row-top">
+            <span className="email-sender truncate">{name}</span>
+            <time
+              className="email-time tabular"
+              dateTime={email.receivedAt}
+              title={fullDate(email.receivedAt, locale, t.common.unknownDate)}
+            >
+              {shortDate(email.receivedAt, locale, t.common.unknownDate)}
+            </time>
+          </span>
+          <span className="email-subject truncate">
+            {email.subject || t.common.noSubject}
+          </span>
+          <span className="email-row-meta">
+            <span className="truncate">{email.toAddress || email.address}</span>
+            {email.verificationCode && (
+              <span
+                className="email-code-preview mono"
+                title={t.list.codeTitle}
+              >
+                <Icon name="key" size={12} />
+                {email.verificationCode}
+              </span>
+            )}
+          </span>
+        </span>
+      </button>
+    </li>
+  );
+});
 
 function ListSkeleton({ label }: { label: string }) {
   return (

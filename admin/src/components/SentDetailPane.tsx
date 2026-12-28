@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { sentDetail } from "../api";
-import { useAppContext } from "../context";
+import { useAuth } from "../context";
 import { useI18n } from "../i18n";
 import { useTheme } from "../theme";
 import type { SentDetail, SentItem } from "../types";
@@ -57,7 +57,7 @@ export default function SentDetailPane({
 }
 
 function SentContent({ item, onBack }: { item: SentItem; onBack: () => void }) {
-  const { apiBaseUrl, apiSecret } = useAppContext();
+  const { apiBaseUrl, apiSecret } = useAuth();
   const { theme } = useTheme();
   const { locale, t } = useI18n();
   const [detail, setDetail] = useState<SentDetail | null>(null);
