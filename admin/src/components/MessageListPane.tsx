@@ -159,7 +159,7 @@ export default function MessageListPane({
 
   const activeQuickFilter =
     scope.kind === "all" || scope.kind === "unread"
-      ? filterAddress || filterToAddress
+      ? filterToAddress || filterAddress
       : "";
   const canPinActiveFilter =
     !!activeQuickFilter &&
@@ -175,11 +175,7 @@ export default function MessageListPane({
       setFilters({ address: "", toAddress: "" });
       return;
     }
-    if (isValidBareEmail(trimmed)) {
-      setFilters({ address: trimmed.toLowerCase(), toAddress: "" });
-    } else {
-      setFilters({ address: "", toAddress: trimmed });
-    }
+    setFilters({ address: "", toAddress: trimmed });
   };
 
   const clearQuickFilter = () => {
@@ -599,7 +595,7 @@ export default function MessageListPane({
                       </span>
                       <span className="email-row-meta">
                         <span className="truncate">
-                          {email.address || email.toAddress}
+                          {email.toAddress || email.address}
                         </span>
                         {email.verificationCode && (
                           <span

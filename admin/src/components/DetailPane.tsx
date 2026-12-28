@@ -185,7 +185,12 @@ function MessageContent({
   const addr = senderAddress(email.sender);
   const verificationLink = safeLink(email.verificationLink);
 
-  const envelopeAddress = email.address?.trim().toLowerCase() ?? "";
+  const rawRecipient = (email.toAddress || email.address)?.trim() ?? "";
+  const envelopeAddress = (
+    isValidBareEmail(rawRecipient) ? rawRecipient : senderAddress(rawRecipient)
+  )
+    .trim()
+    .toLowerCase();
   const canPinEnvelope =
     isValidBareEmail(envelopeAddress) &&
     !savedMailboxes.some((mb) => mb.address === envelopeAddress);

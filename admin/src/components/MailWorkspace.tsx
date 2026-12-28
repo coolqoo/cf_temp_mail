@@ -52,6 +52,7 @@ export default function MailWorkspace({
   const listRef = useRef<HTMLDivElement>(null);
   const lastComposeSignal = useRef(composeSignal);
   const mobileReaderOpenRef = useRef(false);
+  const prevScopeKindRef = useRef(scope.kind);
 
   const isSentMode =
     scope.kind === "sent" ||
@@ -59,22 +60,32 @@ export default function MailWorkspace({
 
   // Sync sidebar scope into inbox API filters when viewing inbox/unread scopes.
   useEffect(() => {
+    const prevKind = prevScopeKindRef.current;
+    prevScopeKindRef.current = scope.kind;
     if (scope.kind === "all") {
-      if (filterUnreadOnly) setFilters({ unreadOnly: false });
-      if (filterAddress) setFilters({ address: "" });
+      if (prevKind === "mailbox") {
+        setFilters({ address: "", toAddress: "", unreadOnly: false });
+      } else {
+        if (filterUnreadOnly) setFilters({ unreadOnly: false });
+        if (filterAddress) setFilters({ address: "" });
+      }
     } else if (scope.kind === "unread") {
-      if (!filterUnreadOnly) setFilters({ unreadOnly: true });
-      if (filterAddress) setFilters({ address: "" });
+      if (prevKind === "mailbox") {
+        setFilters({ address: "", toAddress: "", unreadOnly: true });
+      } else {
+        if (!filterUnreadOnly) setFilters({ unreadOnly: true });
+        if (filterAddress) setFilters({ address: "" });
+      }
     } else if (scope.kind === "mailbox" && scope.subview !== "sent") {
       const wantUnread = scope.subview === "unread";
       if (
-        filterAddress !== scope.address ||
-        filterToAddress !== "" ||
+        filterAddress !== "" ||
+        filterToAddress !== scope.address ||
         filterUnreadOnly !== wantUnread
       ) {
         setFilters({
-          address: scope.address,
-          toAddress: "",
+          address: "",
+          toAddress: scope.address,
           unreadOnly: wantUnread,
         });
       }
@@ -162,8 +173,8 @@ export default function MailWorkspace({
       setFilters({ address: "", toAddress: "", unreadOnly: true });
     } else if (next.kind === "mailbox" && next.subview !== "sent") {
       setFilters({
-        address: next.address,
-        toAddress: "",
+        address: "",
+        toAddress: next.address,
         unreadOnly: next.subview === "unread",
       });
     }

@@ -37,14 +37,19 @@ export default function ComposePane({
     ...new Set([
       ...fixed,
       ...savedMailboxes.map((mb) => mb.address).filter(allowed),
-      ...emails.map((email) => email.address).filter(allowed),
+      ...emails
+        .flatMap((email) => [senderAddress(email.toAddress), email.address])
+        .filter((addr) => addr && allowed(addr)),
     ]),
   ];
 
+  const replyToAddress = reply ? senderAddress(reply.toAddress) : "";
   const initialFrom = reply
     ? allowed(reply.address)
       ? reply.address
-      : ""
+      : allowed(replyToAddress)
+        ? replyToAddress
+        : ""
     : defaultFrom && allowed(defaultFrom)
       ? defaultFrom
       : (fixed[0] ?? "");
