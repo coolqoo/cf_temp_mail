@@ -6,12 +6,13 @@ Legacy environment variables (`MAIL_PROVIDER`, `MAIL_CONFIG`, `MAIL_FROM`, `MAIL
 
 ## Upgrade
 
-1. Use [init.sql](../schema/init.sql) **only for a fresh database**. On schema 003, apply [004](../schema/migration_004_outbound.sql), [005](../schema/migration_005_mail_threads.sql), and [006](../schema/migration_006_mail_settings.sql), each **once**. If 004 and/or 005 have already been applied, skip those migrations; do not rerun their ALTER TABLE statements. If 006 is already present, no extra schema change is needed. Substitute `--local` when testing on a local database. No mailboxes or addresses need to be re-created.
+1. Use [init.sql](../schema/init.sql) **only for a fresh database**. On schema 003, apply [004](../schema/migration_004_outbound.sql), [005](../schema/migration_005_mail_threads.sql), [006](../schema/migration_006_mail_settings.sql), and [007](../schema/migration_007_sent_metadata.sql), each **once**. Skip any migration already applied; do not rerun ALTER TABLE statements. If 006 is already present, apply only 007. Substitute `--local` when testing on a local database. No mailboxes or addresses need to be re-created.
 
    ```sh
    npx wrangler d1 execute temp_mail --remote --file=./schema/migration_004_outbound.sql
    npx wrangler d1 execute temp_mail --remote --file=./schema/migration_005_mail_threads.sql
    npx wrangler d1 execute temp_mail --remote --file=./schema/migration_006_mail_settings.sql
+   npx wrangler d1 execute temp_mail --remote --file=./schema/migration_007_sent_metadata.sql
    ```
 
 2. Set a cryptographically random master encryption key (at least 16 characters; generate 32 random bytes, e.g. with `openssl rand -hex 32`) so provider credentials can be encrypted with AES-256-GCM before being saved to D1:

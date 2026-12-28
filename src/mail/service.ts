@@ -112,9 +112,19 @@ async function threadHeaders(db: D1Database, id: string) {
 }
 
 type Attempt = Receipt & { id: string; message: string; status: 'sending' | 'accepted' | 'failed' | 'unknown' };
+type HistoryColumns = {
+  ids: string;
+  metadata: string;
+  senderFilter: string;
+};
 const noReceipt: Receipt = { providerId: null, messageId: null };
 const idsColumn = 'provider_id AS providerId, message_id AS messageId';
 const legacyIdsColumn = 'provider_id AS providerId, NULL AS messageId';
+const metadataColumns = 'sender, recipients, subject';
+const legacyMetadataColumns =
+  "json_extract(message, '$.from') AS sender, json_extract(message, '$.to') AS recipients, json_extract(message, '$.subject') AS subject";
+const senderFilterColumn = 'sender COLLATE NOCASE = ?';
+const legacySenderFilterColumn = "json_extract(message, '$.from') COLLATE NOCASE = ?";
 
 // A disconnected Worker may be interrupted after the provider accepts DATA.
 // An expired reservation is never released for another send.
@@ -205,28 +215,59 @@ async function send(request: Request, env: MailEnv) {
   const id = crypto.randomUUID();
   const payload = JSON.stringify({ ...message, replyToId });
   const now = Date.now();
+  const createdAt = new Date(now).toISOString();
+  const rateWindowStart = new Date(now - 60000).toISOString();
   // Reserve before external I/O. Check the same enabled configuration revision
   // that authorized this send, together with the unique key and rolling limit.
   // An admin may disable or edit routing while we await the message body.
-  const reserved = await db
-    .prepare(
-      `INSERT INTO sent_emails (id, request_key, provider, message, status, created_at, message_id)
+  let reserved: D1Result;
+  try {
+    reserved = await db
+      .prepare(
+        `INSERT INTO sent_emails (id, request_key, provider, message, status, created_at, message_id, sender, recipients, subject)
+     SELECT ?, ?, ?, ?, 'sending', ?, NULL, ?, ?, ?
+     WHERE EXISTS(SELECT 1 FROM mail_settings WHERE id = 1 AND enabled = 1 AND updated_at = ?)
+       AND (SELECT count(*) FROM sent_emails WHERE created_at > ?) < ?
+     ON CONFLICT(request_key) DO NOTHING`,
+      )
+      .bind(
+        id,
+        key,
+        route.name,
+        payload,
+        createdAt,
+        message.from,
+        JSON.stringify(message.to),
+        message.subject,
+        config.updatedAt,
+        rateWindowStart,
+        config.limit,
+      )
+      .run();
+  } catch (error) {
+    if (!(error instanceof Error) || !/has no column named\s+(sender|recipients|subject)\b/i.test(error.message)) {
+      throw error;
+    }
+    reserved = await db
+      .prepare(
+        `INSERT INTO sent_emails (id, request_key, provider, message, status, created_at, message_id)
      SELECT ?, ?, ?, ?, 'sending', ?, NULL
      WHERE EXISTS(SELECT 1 FROM mail_settings WHERE id = 1 AND enabled = 1 AND updated_at = ?)
        AND (SELECT count(*) FROM sent_emails WHERE created_at > ?) < ?
      ON CONFLICT(request_key) DO NOTHING`,
-    )
-    .bind(
-      id,
-      key,
-      route.name,
-      payload,
-      new Date(now).toISOString(),
-      config.updatedAt,
-      new Date(now - 60000).toISOString(),
-      config.limit,
-    )
-    .run();
+      )
+      .bind(
+        id,
+        key,
+        route.name,
+        payload,
+        createdAt,
+        config.updatedAt,
+        rateWindowStart,
+        config.limit,
+      )
+      .run();
+  }
   if (!reserved.meta.changes) {
     const previous = await replay();
     if (previous) return previous;
@@ -265,16 +306,43 @@ async function send(request: Request, env: MailEnv) {
   return result(id, status, receipt);
 }
 
-// History does not depend on a configured/enabled provider. A database that
-// still uses migration 004 can return its receipt IDs without inventing an RFC
-// Message-ID. Only a database with no outbound table is receive-only.
-async function withHistoryColumns<T>(query: (columns: string) => Promise<T>): Promise<T> {
+// History does not depend on a configured/enabled provider. Databases on
+// migrations 004–006 fall back to json_extract metadata (and NULL messageId on
+// 004) until migration 007 is applied. Only a database with no outbound table
+// is receive-only.
+async function withHistoryColumns<T>(query: (columns: HistoryColumns) => Promise<T>): Promise<T> {
+  const full: HistoryColumns = {
+    ids: idsColumn,
+    metadata: metadataColumns,
+    senderFilter: senderFilterColumn,
+  };
+  const pre007: HistoryColumns = {
+    ids: idsColumn,
+    metadata: legacyMetadataColumns,
+    senderFilter: legacySenderFilterColumn,
+  };
+  const pre005: HistoryColumns = {
+    ids: legacyIdsColumn,
+    metadata: legacyMetadataColumns,
+    senderFilter: legacySenderFilterColumn,
+  };
   try {
     try {
-      return await query(idsColumn);
+      return await query(full);
     } catch (error) {
-      if (!(error instanceof Error) || !/no such column:\s*message_id\b/i.test(error.message)) throw error;
-      return await query(legacyIdsColumn);
+      if (!(error instanceof Error)) throw error;
+      if (/no such column:\s*(sender|recipients|subject)\b/i.test(error.message)) {
+        try {
+          return await query(pre007);
+        } catch (inner) {
+          if (!(inner instanceof Error) || !/no such column:\s*message_id\b/i.test(inner.message)) throw inner;
+          return await query(pre005);
+        }
+      }
+      if (/no such column:\s*message_id\b/i.test(error.message)) {
+        return await query(pre005);
+      }
+      throw error;
     }
   } catch (error) {
     if (error instanceof Error && /no such table:\s*sent_emails\b/i.test(error.message)) {
@@ -287,7 +355,7 @@ async function withHistoryColumns<T>(query: (columns: string) => Promise<T>): Pr
 async function history(db: D1Database, url: URL, id?: string) {
   if (id) {
     const row = await withHistoryColumns((columns) => db
-      .prepare(`SELECT id, ${statusColumn}, ${columns}, created_at AS createdAt, message FROM sent_emails WHERE id = ?`)
+      .prepare(`SELECT id, ${statusColumn}, ${columns.ids}, created_at AS createdAt, message FROM sent_emails WHERE id = ?`)
       .bind(id)
       .first<Attempt & { createdAt: string }>());
     if (!row) throw new MailError(404, 'Sent message not found.');
@@ -303,26 +371,27 @@ async function history(db: D1Database, url: URL, id?: string) {
   }
   const from = url.searchParams.get('from');
   if (from !== null && !isMailbox(from)) throw new MailError(400, 'Invalid from filter.');
-  const clauses: string[] = [];
-  const params: Array<string | number> = [];
-  if (from !== null) {
-    clauses.push("json_extract(message, '$.from') COLLATE NOCASE = ?");
-    params.push(from);
-  }
-  if (cursor) {
-    clauses.push('created_at <= ? AND (created_at < ? OR rowid < ?)');
-    params.push(cursor.timestamp, cursor.timestamp, cursor.rowid);
-  }
-  const filter = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
-  const pagination = cursor ? 'LIMIT 21' : 'LIMIT 21 OFFSET ?';
-  const rows = await withHistoryColumns((columns) => db
-    .prepare(
-      `SELECT rowid AS _rowid, id, ${statusColumn}, ${columns}, created_at AS createdAt, json_extract(message, '$.from') AS sender,
-       json_extract(message, '$.to') AS recipients, json_extract(message, '$.subject') AS subject
-     FROM sent_emails${filter} ORDER BY created_at DESC, rowid DESC ${pagination}`,
-    )
-    .bind(...params, ...(cursor ? [] : [(page - 1) * 20]))
-    .all<{ _rowid: number; createdAt: string; recipients: string }>());
+  const rows = await withHistoryColumns((columns) => {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (from !== null) {
+      clauses.push(columns.senderFilter);
+      params.push(from);
+    }
+    if (cursor) {
+      clauses.push('created_at <= ? AND (created_at < ? OR rowid > ?)');
+      params.push(cursor.timestamp, cursor.timestamp, cursor.rowid);
+    }
+    const filter = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
+    const pagination = cursor ? 'LIMIT 21' : 'LIMIT 21 OFFSET ?';
+    return db
+      .prepare(
+        `SELECT rowid AS _rowid, id, ${statusColumn}, ${columns.ids}, created_at AS createdAt, ${columns.metadata}
+       FROM sent_emails${filter} ORDER BY created_at DESC, rowid ASC ${pagination}`,
+      )
+      .bind(...params, ...(cursor ? [] : [(page - 1) * 20]))
+      .all<{ _rowid: number; createdAt: string; recipients: string }>();
+  });
   const hasMore = rows.results.length > 20;
   const pageRows = rows.results.slice(0, 20);
   const lastRow = pageRows.at(-1);

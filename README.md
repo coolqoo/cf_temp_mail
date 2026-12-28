@@ -116,7 +116,7 @@ All requests must include one of the following headers for authentication:
 - `Authorization: Bearer <your-secret>`
 - `x-api-key: <your-secret>`
 
-For outgoing mail see [POST /api/send, Admin settings and sent history](docs/outbound.md#outbound-api). For an existing database follow the [004 → 005 → 006 upgrade instructions](docs/outbound.md#upgrade) and configure `CONFIG_ENCRYPTION_KEY` before saving providers in the admin dashboard.
+For outgoing mail see [POST /api/send, Admin settings and sent history](docs/outbound.md#outbound-api). For an existing database follow the [004 → 005 → 006 → 007 upgrade instructions](docs/outbound.md#upgrade) and configure `CONFIG_ENCRYPTION_KEY` before saving providers in the admin dashboard.
 
 ### 1. List Emails
 Retrieve a list of received emails with recipient filtering and pagination support.
