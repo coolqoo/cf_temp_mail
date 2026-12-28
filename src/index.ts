@@ -255,18 +255,40 @@ async function handleListEmails(request: Request, env: Env, url: URL): Promise<R
     : `LIMIT ?${limitParamIndex} OFFSET ?${limitParamIndex + 1}`;
   const paginationParams = cursor ? [pageSize + 1] : [pageSize + 1, offset];
 
-  const rowsResult = await withThreadColumns((extras) => env.DB
-    .prepare(
-      `SELECT rowid AS _rowid, id, address, to_address, sender, subject, received_at, is_read, verification_code, verification_link${extras.map((key) => ', ' + key).join('')}
-       FROM emails
-       ${listWhereSql}
-       ORDER BY received_at DESC, rowid ASC
-       ${paginationSql}`
-    )
-    .bind(...listWhereParams, ...paginationParams)
-    .all<Omit<EmailRecord, 'text_body' | 'html_body'> & { _rowid: number }>());
+  type EmailListRow = Omit<EmailRecord, 'text_body' | 'html_body'> & { _rowid: number };
+  type CountRow = { total: number | string };
 
-  const fetchedRows = rowsResult.results ?? [];
+  const countStmt = includeTotal
+    ? env.DB.prepare(`SELECT COUNT(*) AS total FROM emails ${baseWhereSql}`).bind(...baseWhereParams)
+    : null;
+
+  const queryResult = await withThreadColumns(async (extras) => {
+    const listStmt = env.DB
+      .prepare(
+        `SELECT rowid AS _rowid, id, address, to_address, sender, subject, received_at, is_read, verification_code, verification_link${extras.map((key) => ', ' + key).join('')}
+         FROM emails
+         ${listWhereSql}
+         ORDER BY received_at DESC, rowid ASC
+         ${paginationSql}`
+      )
+      .bind(...listWhereParams, ...paginationParams);
+
+    if (countStmt) {
+      const [rowsResult, countResult] = await env.DB.batch([listStmt, countStmt]);
+      return {
+        rows: (rowsResult?.results ?? []) as EmailListRow[],
+        countRow: (countResult?.results?.[0] ?? null) as CountRow | null,
+      };
+    }
+
+    const rowsResult = await listStmt.all<EmailListRow>();
+    return {
+      rows: rowsResult.results ?? [],
+      countRow: null as CountRow | null,
+    };
+  });
+
+  const fetchedRows = queryResult.rows;
   const hasMore = fetchedRows.length > pageSize;
   const pageRows = hasMore ? fetchedRows.slice(0, pageSize) : fetchedRows;
   const lastRow = pageRows.at(-1);
@@ -274,15 +296,11 @@ async function handleListEmails(request: Request, env: Env, url: URL): Promise<R
 
   let total: number | null;
   let totalPages: number | null;
-  if (!hasMore && !cursor && (offset === 0 || pageRows.length > 0)) {
-    total = offset + pageRows.length;
+  if (includeTotal) {
+    total = Number(queryResult.countRow?.total ?? 0);
     totalPages = total === 0 ? 0 : Math.ceil(total / pageSize);
-  } else if (includeTotal) {
-    const countResult = await env.DB
-      .prepare(`SELECT COUNT(*) AS total FROM emails ${baseWhereSql}`)
-      .bind(...baseWhereParams)
-      .first<{ total: number | string }>();
-    total = Number(countResult?.total ?? 0);
+  } else if (!hasMore && !cursor && (offset === 0 || pageRows.length > 0)) {
+    total = offset + pageRows.length;
     totalPages = total === 0 ? 0 : Math.ceil(total / pageSize);
   } else {
     total = null;
