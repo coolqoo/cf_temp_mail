@@ -31,6 +31,9 @@ CREATE INDEX IF NOT EXISTS idx_emails_to_address_is_read_received_at_desc
 CREATE INDEX IF NOT EXISTS idx_emails_envelope_received
   ON emails(address COLLATE NOCASE, received_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_emails_envelope_is_read_received
+  ON emails(address COLLATE NOCASE, is_read, received_at DESC);
+
 CREATE TABLE IF NOT EXISTS sent_emails (
   id TEXT PRIMARY KEY,
   request_key TEXT UNIQUE,
