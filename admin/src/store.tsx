@@ -1,6 +1,7 @@
 import {
   useState,
   useEffect,
+  useLayoutEffect,
   useCallback,
   useRef,
   type ReactNode,
@@ -27,7 +28,7 @@ import {
   saveDefaultDomain,
   saveMailboxes,
 } from "./mailboxes";
-import type { SavedMailbox } from "./types";
+import type { Email, SavedMailbox } from "./types";
 import {
   isValidBareEmail,
   normalizeDomain,
@@ -65,6 +66,44 @@ const baseState: AppState = {
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : getMessages().errors.generic;
+
+function compareReceivedAtDesc(a: Email, b: Email): number {
+  const timeA = Date.parse(a.receivedAt);
+  const timeB = Date.parse(b.receivedAt);
+  if (!Number.isNaN(timeA) && !Number.isNaN(timeB) && timeA !== timeB) {
+    return timeB - timeA;
+  }
+  if (a.receivedAt === b.receivedAt) return 0;
+  return a.receivedAt < b.receivedAt ? 1 : -1;
+}
+
+function getNewestReceivedAt(emails: Email[]): string | undefined {
+  if (emails.length === 0) return undefined;
+  let newest = emails[0];
+  for (let i = 1; i < emails.length; i++) {
+    if (compareReceivedAtDesc(emails[i], newest) < 0) {
+      newest = emails[i];
+    }
+  }
+  return newest.receivedAt;
+}
+
+function mergeDiscoveredAddresses(
+  prevAddresses: string[],
+  items: Email[],
+): string[] {
+  // Collect unique bare recipient addresses (preferring to_address) seen during this session (capped at 50).
+  const seen = new Set(prevAddresses);
+  for (const email of items) {
+    const raw = (email.toAddress || email.address)?.trim() ?? "";
+    const candidate = (isValidBareEmail(raw) ? raw : senderAddress(raw))
+      .trim()
+      .toLowerCase();
+    if (candidate && isValidBareEmail(candidate) && seen.size < 50)
+      seen.add(candidate);
+  }
+  return seen.size === prevAddresses.length ? prevAddresses : Array.from(seen);
+}
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AppState>(() => {
@@ -104,6 +143,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const changedStatuses = useRef(
     new Map<string, { revision: number; isRead: boolean }>(),
   );
+  const pollControllerRef = useRef<AbortController | null>(null);
+  const pollGenerationRef = useRef(0);
 
   const {
     apiBaseUrl,
@@ -119,6 +160,55 @@ export function AppProvider({ children }: { children: ReactNode }) {
     isLoadingList,
   } = state;
 
+  const pollStateRef = useRef({
+    apiBaseUrl,
+    apiSecret,
+    isAuthenticated,
+    currentPage,
+    pageSize,
+    isLoadingList,
+    filterAddress,
+    filterToAddress,
+    filterUnreadOnly,
+    emails: state.emails,
+  });
+
+  useLayoutEffect(() => {
+    pollStateRef.current = {
+      apiBaseUrl,
+      apiSecret,
+      isAuthenticated,
+      currentPage,
+      pageSize,
+      isLoadingList,
+      filterAddress,
+      filterToAddress,
+      filterUnreadOnly,
+      emails: state.emails,
+    };
+  }, [
+    apiBaseUrl,
+    apiSecret,
+    isAuthenticated,
+    currentPage,
+    pageSize,
+    isLoadingList,
+    filterAddress,
+    filterToAddress,
+    filterUnreadOnly,
+    state.emails,
+  ]);
+
+  const abortBackgroundPoll = useCallback(() => {
+    pollGenerationRef.current++;
+    if (pollControllerRef.current) {
+      pollControllerRef.current.abort();
+      pollControllerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => abortBackgroundPoll(), [abortBackgroundPoll]);
+
   const update = useCallback(
     (data: Partial<AppState>) => setState((prev) => ({ ...prev, ...data })),
     [],
@@ -127,6 +217,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const clearError = useCallback(() => update({ error: null }), [update]);
 
   const logout = useCallback(() => {
+    abortBackgroundPoll();
+    pollStateRef.current = {
+      ...pollStateRef.current,
+      isAuthenticated: false,
+    };
     session.current++;
     openedEmail.current = null;
     changedStatuses.current.clear();
@@ -143,9 +238,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ...baseState,
       autoRefresh: prev.autoRefresh,
     }));
-  }, []);
+  }, [abortBackgroundPoll]);
 
   const login = useCallback((url: string, secret: string) => {
+    abortBackgroundPoll();
+    pollStateRef.current = {
+      ...pollStateRef.current,
+      isLoadingList: true,
+    };
     session.current++;
     openedEmail.current = null;
     changedStatuses.current.clear();
@@ -169,7 +269,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       savedMailboxes: loadMailboxes(cleanUrl),
       defaultDomain: loadDefaultDomain(cleanUrl),
     }));
-  }, []);
+  }, [abortBackgroundPoll]);
 
   const handleFailure = useCallback(
     (error: unknown) => {
@@ -185,6 +285,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!isAuthenticated) return;
+    abortBackgroundPoll();
     const controller = new AbortController();
     const revision = statusRevision.current;
     const activeSession = session.current;
@@ -253,22 +354,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const current = reconciled.find(
             (email) => email.id === prev.selectedEmailId,
           );
-          // Collect unique bare recipient addresses (preferring to_address) seen during this session (capped at 50).
-          const seen = new Set(prev.discoveredAddresses);
-          for (const email of data.items) {
-            const raw = (email.toAddress || email.address)?.trim() ?? "";
-            const candidate = (
-              isValidBareEmail(raw) ? raw : senderAddress(raw)
-            )
-              .trim()
-              .toLowerCase();
-            if (candidate && isValidBareEmail(candidate) && seen.size < 50)
-              seen.add(candidate);
-          }
-          const discoveredAddresses =
-            seen.size === prev.discoveredAddresses.length
-              ? prev.discoveredAddresses
-              : Array.from(seen);
+          const discoveredAddresses = mergeDiscoveredAddresses(
+            prev.discoveredAddresses,
+            data.items,
+          );
 
           return {
             ...prev,
@@ -305,6 +394,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     listVersion,
     update,
     handleFailure,
+    abortBackgroundPoll,
   ]);
 
   useEffect(() => {
@@ -360,17 +450,174 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const refreshList = useCallback(() => {
+    abortBackgroundPoll();
+    pollStateRef.current = {
+      ...pollStateRef.current,
+      isLoadingList: true,
+    };
     needTotalRef.current = currentPage === 1;
     update({ isLoadingList: true, error: null });
     setListVersion((version) => version + 1);
-  }, [currentPage, update]);
+  }, [currentPage, update, abortBackgroundPoll]);
 
   const pollNewEmails = useCallback(() => {
-    if (!isAuthenticated || isLoadingList || currentPage !== 1) return;
-    needTotalRef.current = false;
-    update({ isLoadingList: true });
-    setListVersion((version) => version + 1);
-  }, [isAuthenticated, isLoadingList, currentPage, update]);
+    const current = pollStateRef.current;
+    if (
+      !current.isAuthenticated ||
+      current.isLoadingList ||
+      current.currentPage !== 1 ||
+      pollControllerRef.current !== null
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    pollControllerRef.current = controller;
+    const activeSession = session.current;
+    const pollGeneration = pollGenerationRef.current;
+    const revision = statusRevision.current;
+    const since = getNewestReceivedAt(current.emails);
+
+    fetchEmails(current.apiBaseUrl, current.apiSecret, {
+      pageSize: current.pageSize,
+      page: 1,
+      address: current.filterAddress || undefined,
+      toAddress: current.filterToAddress || undefined,
+      unreadOnly: current.filterUnreadOnly,
+      since,
+      includeTotal: false,
+      signal: controller.signal,
+    })
+      .then((data) => {
+        if (
+          controller.signal.aborted ||
+          session.current !== activeSession ||
+          pollGenerationRef.current !== pollGeneration
+        ) {
+          return;
+        }
+        if (data.items.length === 0) return;
+
+        const reconciled = data.items.map((email) => {
+          const change = changedStatuses.current.get(email.id);
+          return change && change.revision > revision
+            ? { ...email, isRead: change.isRead }
+            : email;
+        });
+        const visibleIncoming = current.filterUnreadOnly
+          ? reconciled.filter((email) => !email.isRead)
+          : reconciled;
+        if (visibleIncoming.length === 0) return;
+
+        const serverHasMore =
+          typeof data.hasMore === "boolean" ? data.hasMore : false;
+
+        setState((prev) => {
+          if (
+            controller.signal.aborted ||
+            session.current !== activeSession ||
+            pollGenerationRef.current !== pollGeneration ||
+            prev.currentPage !== 1
+          ) {
+            return prev;
+          }
+          const existingIds = new Set(prev.emails.map((email) => email.id));
+          const seenIncoming = new Set<string>();
+          const uniqueNew: Email[] = [];
+          for (const email of visibleIncoming) {
+            if (existingIds.has(email.id) || seenIncoming.has(email.id)) {
+              continue;
+            }
+            seenIncoming.add(email.id);
+            uniqueNew.push(email);
+          }
+          if (uniqueNew.length === 0) return prev;
+
+          uniqueNew.sort(compareReceivedAtDesc);
+          const wasEmpty = prev.emails.length === 0;
+          const merged = [...uniqueNew, ...prev.emails];
+          const nextEmails = merged.slice(0, prev.pageSize);
+          const overflowed = merged.length > prev.pageSize;
+
+          if (wasEmpty) {
+            nextCursorRef.current = data.nextCursor ?? null;
+            pageCursorsRef.current = [null];
+          } else if (overflowed) {
+            nextCursorRef.current = null;
+            pageCursorsRef.current = [null];
+          }
+
+          const nextHasMore = wasEmpty
+            ? serverHasMore
+            : prev.hasMore || overflowed || serverHasMore;
+
+          let totalEmails: number;
+          let totalEmailsEstimated: boolean;
+          if (wasEmpty) {
+            totalEmailsEstimated = typeof data.total !== "number";
+            totalEmails = totalEmailsEstimated
+              ? nextHasMore
+                ? Math.max(prev.totalEmails, nextEmails.length + 1)
+                : nextEmails.length
+              : Math.max(
+                  0,
+                  data.total! - (reconciled.length - visibleIncoming.length),
+                );
+          } else if (serverHasMore) {
+            totalEmailsEstimated = true;
+            totalEmails = Math.max(
+              prev.totalEmails + uniqueNew.length + 1,
+              nextEmails.length + 1,
+            );
+          } else if (!prev.totalEmailsEstimated) {
+            totalEmailsEstimated = false;
+            totalEmails = prev.totalEmails + uniqueNew.length;
+          } else {
+            totalEmailsEstimated = nextHasMore;
+            totalEmails = Math.max(
+              prev.totalEmails + uniqueNew.length,
+              nextHasMore ? nextEmails.length + 1 : nextEmails.length,
+            );
+          }
+
+          const selected = reconciled.find(
+            (email) => email.id === prev.selectedEmailId,
+          );
+          const discoveredAddresses = mergeDiscoveredAddresses(
+            prev.discoveredAddresses,
+            data.items,
+          );
+
+          return {
+            ...prev,
+            emails: nextEmails,
+            totalEmails,
+            totalEmailsEstimated,
+            hasMore: nextHasMore,
+            lastUpdated: new Date(),
+            discoveredAddresses,
+            selectedEmailDetail:
+              selected && prev.selectedEmailDetail
+                ? { ...prev.selectedEmailDetail, isRead: selected.isRead }
+                : prev.selectedEmailDetail,
+          };
+        });
+      })
+      .catch((error) => {
+        if (
+          controller.signal.aborted ||
+          session.current !== activeSession ||
+          pollGenerationRef.current !== pollGeneration
+        ) {
+          return;
+        }
+        handleFailure(error);
+      })
+      .finally(() => {
+        if (pollControllerRef.current === controller) {
+          pollControllerRef.current = null;
+        }
+      });
+  }, [handleFailure]);
 
   const refreshDetail = useCallback(() => {
     update({ isLoadingDetail: true, detailError: null });
@@ -379,6 +626,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const nextPage = useCallback(() => {
     if (!hasMore || isLoadingList) return;
+    abortBackgroundPoll();
+    pollStateRef.current = {
+      ...pollStateRef.current,
+      isLoadingList: true,
+    };
     needTotalRef.current = false;
     openedEmail.current = null;
     pageCursorsRef.current = [
@@ -392,10 +644,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       selectedEmailId: null,
       selectedEmailDetail: null,
     }));
-  }, [hasMore, isLoadingList, currentPage]);
+  }, [hasMore, isLoadingList, currentPage, abortBackgroundPoll]);
 
   const prevPage = useCallback(() => {
     if (currentPage <= 1 || isLoadingList) return;
+    abortBackgroundPoll();
+    pollStateRef.current = {
+      ...pollStateRef.current,
+      isLoadingList: true,
+    };
     needTotalRef.current = false;
     openedEmail.current = null;
     setState((prev) => ({
@@ -405,7 +662,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       selectedEmailId: null,
       selectedEmailDetail: null,
     }));
-  }, [currentPage, isLoadingList]);
+  }, [currentPage, isLoadingList, abortBackgroundPoll]);
 
   const setFilters = useCallback(
     (next: EmailFilters) => {
@@ -419,6 +676,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ) {
         return;
       }
+      abortBackgroundPoll();
+      pollStateRef.current = {
+        ...pollStateRef.current,
+        isLoadingList: true,
+      };
       needTotalRef.current = true;
       pageCursorsRef.current = [null];
       nextCursorRef.current = null;
@@ -444,7 +706,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         };
       });
     },
-    [filterAddress, filterToAddress, filterUnreadOnly],
+    [filterAddress, filterToAddress, filterUnreadOnly, abortBackgroundPoll],
   );
 
   const markAsRead = useCallback(
