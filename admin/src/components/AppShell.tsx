@@ -1,14 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, useEffect, useMemo, useState } from "react";
 import { mailConfig } from "../api";
 import { useAppContext } from "../context";
 import { useI18n } from "../i18n";
 import type { AdminTab, MailConfig, MailScope, TopSection } from "../types";
 import { endpointHost, normalizeDomain, splitEmail } from "../utils";
-import AdminWorkspace from "./AdminWorkspace";
 import CornerControls from "./CornerControls";
 import Icon, { Brand } from "./Icon";
+import LazyBoundary from "./LazyBoundary";
 import MailWorkspace from "./MailWorkspace";
 import "./AppShell.css";
+
+const AdminWorkspace = lazy(() => import("./AdminWorkspace"));
 
 interface RouteState {
   section: TopSection;
@@ -236,18 +238,20 @@ export default function AppShell() {
             onOpenAdmin={(tab) => navigate("admin", tab)}
           />
         ) : (
-          <AdminWorkspace
-            activeTab={route.adminTab}
-            onTabChange={(tab) => navigate("admin", tab)}
-            onBackToMail={() => navigate("mail")}
-            onOpenMailbox={openMailboxInMail}
-            onOutboundSaved={() => setConfigVersion((v) => v + 1)}
-            config={config}
-            configError={configError}
-            configLoaded={configLoaded}
-            availableDomains={availableDomains}
-            inferredDomain={inferredDomain}
-          />
+          <LazyBoundary resetKey={route.section}>
+            <AdminWorkspace
+              activeTab={route.adminTab}
+              onTabChange={(tab) => navigate("admin", tab)}
+              onBackToMail={() => navigate("mail")}
+              onOpenMailbox={openMailboxInMail}
+              onOutboundSaved={() => setConfigVersion((v) => v + 1)}
+              config={config}
+              configError={configError}
+              configLoaded={configLoaded}
+              availableDomains={availableDomains}
+              inferredDomain={inferredDomain}
+            />
+          </LazyBoundary>
         )}
       </main>
     </div>

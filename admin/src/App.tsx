@@ -1,8 +1,17 @@
+import { lazy } from "react";
 import { useAppContext } from "./context";
-import AppShell from "./components/AppShell";
 import AuthGate from "./components/AuthGate";
+import LazyBoundary from "./components/LazyBoundary";
+
+const AppShell = lazy(() => import("./components/AppShell"));
 
 export default function MainApp() {
   const { isAuthenticated } = useAppContext();
-  return isAuthenticated ? <AppShell /> : <AuthGate />;
+  return isAuthenticated ? (
+    <LazyBoundary fullHeight>
+      <AppShell />
+    </LazyBoundary>
+  ) : (
+    <AuthGate />
+  );
 }
