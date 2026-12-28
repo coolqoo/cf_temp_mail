@@ -9,6 +9,7 @@
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
     "build": "wrangler deploy --dry-run",
+    "test": "node --test",
     "db:init:local": "wrangler d1 execute temp_mail --local --file=./schema/init.sql"
   },
   "keywords": [
