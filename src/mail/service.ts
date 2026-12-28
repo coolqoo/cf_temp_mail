@@ -188,12 +188,12 @@ async function send(request: Request, env: MailEnv) {
   if (previous) return previous;
 
   let config: ResolvedMailConfig;
-  let route: ReturnType<ResolvedMailConfig['resolve']>;
+  let route: Awaited<ReturnType<ResolvedMailConfig['resolve']>>;
   try {
     const resolved = preloadedConfig === undefined ? await loadMailConfig(env) : preloadedConfig;
     if (!resolved) throw new MailError(403, 'Sending is disabled.');
     config = resolved;
-    route = config.resolve(message.from);
+    route = await config.resolve(message.from);
     if (replyToId) message.headers = await threadHeaders(db, replyToId);
   } catch (error) {
     // Another identical request may have reserved the key during the lookup.
@@ -349,7 +349,7 @@ export async function handleMail(request: Request, env: MailEnv, url: URL, path:
       return { code: 200, body: await history(env.DB, url, path.split('/')[3]) };
     }
     if (request.method === 'GET' && path === '/api/mail/config') {
-      const config = await loadMailConfig(env);
+      const config = await loadMailConfig(env, { verifyEncryptionKey: true });
       return { code: 200, body: { senders: config?.senders ?? [], separateSecret: !!env.SEND_SECRET } };
     }
     if (request.method === 'POST' && path === '/api/send') return await send(request, env);

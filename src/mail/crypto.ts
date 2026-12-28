@@ -33,7 +33,8 @@ function fromBase64Url(value: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-async function deriveKey(masterSecret: string): Promise<CryptoKey> {
+export async function deriveEncryptionKey(masterSecret: string): Promise<CryptoKey> {
+  if (!hasValidEncryptionKey(masterSecret)) throw new Error('Invalid encryption key');
   const baseKey = await crypto.subtle.importKey(
     'raw',
     encoder.encode(masterSecret.trim()),
@@ -55,9 +56,15 @@ async function deriveKey(masterSecret: string): Promise<CryptoKey> {
   );
 }
 
-export async function encryptSecret(plaintext: string, masterSecret: string): Promise<string> {
-  if (!hasValidEncryptionKey(masterSecret)) throw new Error('Invalid encryption key');
-  const key = await deriveKey(masterSecret);
+async function resolveCryptoKey(keyOrSecret: string | CryptoKey): Promise<CryptoKey> {
+  return typeof keyOrSecret === 'string' ? deriveEncryptionKey(keyOrSecret) : keyOrSecret;
+}
+
+export async function encryptSecret(
+  plaintext: string,
+  keyOrSecret: string | CryptoKey,
+): Promise<string> {
+  const key = await resolveCryptoKey(keyOrSecret);
   const iv = crypto.getRandomValues(new Uint8Array(IV_LENGTH));
   const ciphertext = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv, additionalData },
@@ -67,8 +74,13 @@ export async function encryptSecret(plaintext: string, masterSecret: string): Pr
   return `${ENCRYPTION_PREFIX}${toBase64Url(iv)}:${toBase64Url(new Uint8Array(ciphertext))}`;
 }
 
-export async function decryptSecret(encoded: string, masterSecret: string): Promise<string> {
-  if (!hasValidEncryptionKey(masterSecret)) throw new Error('Invalid encryption key');
+export async function decryptSecret(
+  encoded: string,
+  keyOrSecret: string | CryptoKey,
+): Promise<string> {
+  if (typeof keyOrSecret === 'string' && !hasValidEncryptionKey(keyOrSecret)) {
+    throw new Error('Invalid encryption key');
+  }
   if (typeof encoded !== 'string' || !encoded.startsWith(ENCRYPTION_PREFIX)) {
     throw new Error('Invalid encrypted secret format');
   }
@@ -82,7 +94,7 @@ export async function decryptSecret(encoded: string, masterSecret: string): Prom
   if (iv.byteLength !== IV_LENGTH || ciphertext.byteLength < GCM_TAG_MIN_BYTES) {
     throw new Error('Invalid encrypted secret payload');
   }
-  const key = await deriveKey(masterSecret);
+  const key = await resolveCryptoKey(keyOrSecret);
   const plaintext = await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv, additionalData },
     key,
