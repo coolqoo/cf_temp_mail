@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getMailSettings, MailSettingsConflict, saveMailSettings } from "../api";
-import { useAppContext } from "../context";
+import { useAuth } from "../context";
 import { useI18n } from "../i18n";
 import type {
   MailProviderInput,
@@ -75,7 +75,7 @@ function toRouteRows(
 }
 
 export default function AdminOutbound({ onSaved }: { onSaved: () => void }) {
-  const { apiBaseUrl, apiSecret } = useAppContext();
+  const { apiBaseUrl, apiSecret } = useAuth();
   const { t } = useI18n();
   const nextId = useRef(0);
   const [loading, setLoading] = useState(true);

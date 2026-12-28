@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { mailConfig } from "../api";
-import { useAppContext } from "../context";
+import {
+  useAppActions,
+  useAuth,
+  useEmailList,
+  useMailboxes,
+} from "../context";
 import { useI18n } from "../i18n";
 import type { AdminTab, MailConfig, MailScope, TopSection } from "../types";
 import { endpointHost, normalizeDomain, splitEmail } from "../utils";
@@ -34,18 +39,14 @@ function hashFor(section: TopSection, adminTab: AdminTab) {
 }
 
 export default function AppShell() {
+  const { apiBaseUrl, apiSecret } = useAuth();
   const {
-    apiBaseUrl,
-    apiSecret,
-    error,
-    clearError,
-    refreshList,
-    pollNewEmails,
     autoRefresh,
     savedMailboxes,
     defaultDomain,
     discoveredAddresses,
-  } = useAppContext();
+  } = useMailboxes();
+  const { pollNewEmails } = useAppActions();
 
   const { t } = useI18n();
   const [route, setRoute] = useState<RouteState>(() => parseHash());
@@ -63,14 +64,20 @@ export default function AppShell() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  const navigate = (section: TopSection, adminTab: AdminTab = route.adminTab) => {
+  const navigate = useCallback((section: TopSection, adminTab: AdminTab) => {
     const targetHash = hashFor(section, adminTab);
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
     }
     setRoute({ section, adminTab });
     if (section !== "mail") setDrawerOpen(false);
-  };
+  }, []);
+
+  const handleCloseDrawer = useCallback(() => setDrawerOpen(false), []);
+  const handleOpenAdmin = useCallback(
+    (tab: AdminTab) => navigate("admin", tab),
+    [navigate],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -124,11 +131,11 @@ export default function AppShell() {
 
   const openMailboxInMail = (address: string) => {
     setScope({ kind: "mailbox", address, subview: "inbox" });
-    navigate("mail");
+    navigate("mail", route.adminTab);
   };
 
   const triggerCompose = () => {
-    navigate("mail");
+    navigate("mail", route.adminTab);
     setComposeSignal((n) => n + 1);
   };
 
@@ -153,7 +160,7 @@ export default function AppShell() {
           <button
             type="button"
             className="topbar-brand-btn"
-            onClick={() => navigate("mail")}
+            onClick={() => navigate("mail", route.adminTab)}
             aria-label={t.topbar.goToMail}
           >
             <Brand />
@@ -163,7 +170,7 @@ export default function AppShell() {
               type="button"
               className={route.section === "mail" ? "active" : ""}
               aria-current={route.section === "mail" ? "page" : undefined}
-              onClick={() => navigate("mail")}
+              onClick={() => navigate("mail", route.adminTab)}
             >
               <Icon name="inbox" size={15} />
               <span>{t.topbar.mail}</span>
@@ -203,25 +210,7 @@ export default function AppShell() {
         </div>
       </header>
 
-      {error && (
-        <div className="workspace-error-bar">
-          <div className="inline-banner error" role="alert">
-            <Icon name="alert" size={16} />
-            <span>{error}</span>
-            <button type="button" className="text-button" onClick={refreshList}>
-              {t.common.refresh}
-            </button>
-            <button
-              type="button"
-              className="icon-button"
-              onClick={clearError}
-              aria-label={t.topbar.dismissError}
-            >
-              <Icon name="close" size={15} />
-            </button>
-          </div>
-        </div>
-      )}
+      <WorkspaceErrorBar />
 
       <main className="workspace-body" id="workspace-main">
         {route.section === "mail" ? (
@@ -229,17 +218,17 @@ export default function AppShell() {
             scope={scope}
             onScopeChange={setScope}
             drawerOpen={drawerOpen}
-            onCloseDrawer={() => setDrawerOpen(false)}
+            onCloseDrawer={handleCloseDrawer}
             config={config}
             inferredDomain={inferredDomain}
             composeSignal={composeSignal}
-            onOpenAdmin={(tab) => navigate("admin", tab)}
+            onOpenAdmin={handleOpenAdmin}
           />
         ) : (
           <AdminWorkspace
             activeTab={route.adminTab}
-            onTabChange={(tab) => navigate("admin", tab)}
-            onBackToMail={() => navigate("mail")}
+            onTabChange={handleOpenAdmin}
+            onBackToMail={() => navigate("mail", route.adminTab)}
             onOpenMailbox={openMailboxInMail}
             onOutboundSaved={() => setConfigVersion((v) => v + 1)}
             config={config}
@@ -250,6 +239,34 @@ export default function AppShell() {
           />
         )}
       </main>
+    </div>
+  );
+}
+
+function WorkspaceErrorBar() {
+  const { error } = useEmailList();
+  const { refreshList, clearError } = useAppActions();
+  const { t } = useI18n();
+
+  if (!error) return null;
+
+  return (
+    <div className="workspace-error-bar">
+      <div className="inline-banner error" role="alert">
+        <Icon name="alert" size={16} />
+        <span>{error}</span>
+        <button type="button" className="text-button" onClick={refreshList}>
+          {t.common.refresh}
+        </button>
+        <button
+          type="button"
+          className="icon-button"
+          onClick={clearError}
+          aria-label={t.topbar.dismissError}
+        >
+          <Icon name="close" size={15} />
+        </button>
+      </div>
     </div>
   );
 }

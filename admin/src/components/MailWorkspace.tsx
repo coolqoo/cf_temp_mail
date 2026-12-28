@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { useAppContext } from "../context";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useAppActions, useEmailDetail } from "../context";
 import type { AdminTab, Email, MailConfig, MailScope, SentItem } from "../types";
 import { senderMatchesConfig } from "../utils";
 import ComposePane from "./ComposePane";
@@ -33,14 +33,8 @@ export default function MailWorkspace({
   composeSignal: number;
   onOpenAdmin: (tab: AdminTab) => void;
 }) {
-  const {
-    selectedEmailId,
-    selectEmail,
-    setFilters,
-    filterAddress,
-    filterToAddress,
-    filterUnreadOnly,
-  } = useAppContext();
+  const { selectedEmailId } = useEmailDetail();
+  const { selectEmail, setFilters } = useAppActions();
 
   const [selectedSentItem, setSelectedSentItem] = useState<SentItem | null>(
     null,
@@ -66,51 +60,47 @@ export default function MailWorkspace({
       if (prevKind === "mailbox") {
         setFilters({ address: "", toAddress: "", unreadOnly: false });
       } else {
-        if (filterUnreadOnly) setFilters({ unreadOnly: false });
-        if (filterAddress) setFilters({ address: "" });
+        setFilters({ address: "", unreadOnly: false });
       }
     } else if (scope.kind === "unread") {
       if (prevKind === "mailbox") {
         setFilters({ address: "", toAddress: "", unreadOnly: true });
       } else {
-        if (!filterUnreadOnly) setFilters({ unreadOnly: true });
-        if (filterAddress) setFilters({ address: "" });
+        setFilters({ address: "", unreadOnly: true });
       }
     } else if (scope.kind === "mailbox" && scope.subview !== "sent") {
-      const wantUnread = scope.subview === "unread";
-      if (
-        filterAddress !== "" ||
-        filterToAddress !== scope.address ||
-        filterUnreadOnly !== wantUnread
-      ) {
-        setFilters({
-          address: "",
-          toAddress: scope.address,
-          unreadOnly: wantUnread,
-        });
-      }
+      setFilters({
+        address: "",
+        toAddress: scope.address,
+        unreadOnly: scope.subview === "unread",
+      });
     }
-    // Intentionally react on scope transitions only so ad-hoc filters inside All/Unread stay usable.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope]);
+  }, [scope, setFilters]);
 
   // Open inline composer when topbar Compose button is pressed.
   useEffect(() => {
     if (composeSignal === lastComposeSignal.current || !config) return;
-    lastComposeSignal.current = composeSignal;
+    let cancelled = false;
     const activeAddress = scope.kind === "mailbox" ? scope.address : "";
     const defaultFrom =
       activeAddress && senderMatchesConfig(config.senders, activeAddress)
         ? activeAddress
         : undefined;
-    if (
-      window.matchMedia("(max-width: 767px)").matches &&
-      !history.state?.tmReader
-    ) {
-      history.pushState({ ...history.state, tmReader: true }, "");
-    }
-    setSelectedSentItem(null);
-    setComposeState({ mode: "new", defaultFrom });
+    queueMicrotask(() => {
+      if (cancelled || composeSignal === lastComposeSignal.current) return;
+      lastComposeSignal.current = composeSignal;
+      if (
+        window.matchMedia("(max-width: 767px)").matches &&
+        !history.state?.tmReader
+      ) {
+        history.pushState({ ...history.state, tmReader: true }, "");
+      }
+      setSelectedSentItem(null);
+      setComposeState({ mode: "new", defaultFrom });
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [composeSignal, config, scope]);
 
   // Close mobile drawer on Escape.
@@ -127,7 +117,9 @@ export default function MailWorkspace({
     composeState ||
     (isSentMode ? selectedSentItem : selectedEmailId)
   );
-  mobileReaderOpenRef.current = hasReaderOpen;
+  useLayoutEffect(() => {
+    mobileReaderOpenRef.current = hasReaderOpen;
+  }, [hasReaderOpen]);
 
   // Browser back button closes reader on narrow viewports.
   useEffect(() => {
@@ -142,16 +134,16 @@ export default function MailWorkspace({
     return () => window.removeEventListener("popstate", onPop);
   }, [selectEmail]);
 
-  const pushMobileHistory = () => {
+  const pushMobileHistory = useCallback(() => {
     if (
       window.matchMedia("(max-width: 767px)").matches &&
       !history.state?.tmReader
     ) {
       history.pushState({ ...history.state, tmReader: true }, "");
     }
-  };
+  }, []);
 
-  const closeReader = () => {
+  const closeReader = useCallback(() => {
     if (history.state?.tmReader) {
       history.back();
     } else {
@@ -159,60 +151,93 @@ export default function MailWorkspace({
       setSelectedSentItem(null);
       selectEmail(null);
     }
-  };
+  }, [selectEmail]);
 
-  const changeScope = (next: MailScope) => {
-    onScopeChange(next);
-    setSelectedSentItem(null);
-    setComposeState(null);
-    setSentAcceptedNotice(false);
-    selectEmail(null);
-    if (next.kind === "all") {
-      setFilters({ address: "", toAddress: "", unreadOnly: false });
-    } else if (next.kind === "unread") {
-      setFilters({ address: "", toAddress: "", unreadOnly: true });
-    } else if (next.kind === "mailbox" && next.subview !== "sent") {
-      setFilters({
-        address: "",
-        toAddress: next.address,
-        unreadOnly: next.subview === "unread",
-      });
-    }
-    onCloseDrawer();
-  };
+  const changeScope = useCallback(
+    (next: MailScope) => {
+      onScopeChange(next);
+      setSelectedSentItem(null);
+      setComposeState(null);
+      setSentAcceptedNotice(false);
+      selectEmail(null);
+      if (next.kind === "all") {
+        setFilters({ address: "", toAddress: "", unreadOnly: false });
+      } else if (next.kind === "unread") {
+        setFilters({ address: "", toAddress: "", unreadOnly: true });
+      } else if (next.kind === "mailbox" && next.subview !== "sent") {
+        setFilters({
+          address: "",
+          toAddress: next.address,
+          unreadOnly: next.subview === "unread",
+        });
+      }
+      onCloseDrawer();
+    },
+    [onScopeChange, selectEmail, setFilters, onCloseDrawer],
+  );
 
-  const handleOpenEmail = (id: string) => {
-    pushMobileHistory();
-    setComposeState(null);
-    setSelectedSentItem(null);
-    selectEmail(id);
-  };
+  const handleOpenEmail = useCallback(
+    (id: string) => {
+      pushMobileHistory();
+      setComposeState(null);
+      setSelectedSentItem(null);
+      selectEmail(id);
+    },
+    [pushMobileHistory, selectEmail],
+  );
 
-  const handleOpenSent = (item: SentItem) => {
-    pushMobileHistory();
-    setComposeState(null);
-    selectEmail(null);
-    setSelectedSentItem(item);
-  };
+  const handleOpenSent = useCallback(
+    (item: SentItem) => {
+      pushMobileHistory();
+      setComposeState(null);
+      selectEmail(null);
+      setSelectedSentItem(item);
+    },
+    [pushMobileHistory, selectEmail],
+  );
 
-  const handleReply = (email: Email) => {
-    pushMobileHistory();
-    setSelectedSentItem(null);
-    setComposeState({ mode: "reply", email });
-  };
+  const handleReply = useCallback(
+    (email: Email) => {
+      pushMobileHistory();
+      setSelectedSentItem(null);
+      setComposeState({ mode: "reply", email });
+    },
+    [pushMobileHistory],
+  );
 
-  const handleComposeForAddress = (address?: string) => {
-    if (!config) return;
-    pushMobileHistory();
-    setSelectedSentItem(null);
-    const defaultFrom =
-      address && senderMatchesConfig(config.senders, address)
-        ? address
-        : undefined;
-    setComposeState({ mode: "new", defaultFrom });
-  };
+  const handleComposeForAddress = useCallback(
+    (address?: string) => {
+      if (!config) return;
+      pushMobileHistory();
+      setSelectedSentItem(null);
+      const defaultFrom =
+        address && senderMatchesConfig(config.senders, address)
+          ? address
+          : undefined;
+      setComposeState({ mode: "new", defaultFrom });
+    },
+    [config, pushMobileHistory],
+  );
 
-  const handleAccepted = () => {
+  const handleComposeDefault = useCallback(() => {
+    handleComposeForAddress();
+  }, [handleComposeForAddress]);
+
+  const handleDismissSentNotice = useCallback(
+    () => setSentAcceptedNotice(false),
+    [],
+  );
+
+  const handleListScopeChange = useCallback(
+    (next: MailScope) => {
+      onScopeChange(next);
+      setSelectedSentItem(null);
+      selectEmail(null);
+    },
+    [onScopeChange, selectEmail],
+  );
+
+  const handleAccepted = useCallback(() => {
     setComposeState(null);
     selectEmail(null);
     setSelectedSentItem(null);
@@ -223,7 +248,7 @@ export default function MailWorkspace({
     } else {
       onScopeChange({ kind: "sent" });
     }
-  };
+  }, [onScopeChange, scope, selectEmail]);
 
   return (
     <div
@@ -251,12 +276,8 @@ export default function MailWorkspace({
         selectedSentId={selectedSentItem?.id ?? null}
         sentRefreshKey={sentRefreshKey}
         sentAcceptedNotice={sentAcceptedNotice}
-        onDismissSentNotice={() => setSentAcceptedNotice(false)}
-        onScopeChange={(next) => {
-          onScopeChange(next);
-          setSelectedSentItem(null);
-          selectEmail(null);
-        }}
+        onDismissSentNotice={handleDismissSentNotice}
+        onScopeChange={handleListScopeChange}
         onOpenEmail={handleOpenEmail}
         onOpenSent={handleOpenSent}
         onCompose={config ? handleComposeForAddress : undefined}
@@ -282,13 +303,13 @@ export default function MailWorkspace({
           <SentDetailPane
             item={selectedSentItem}
             onBack={closeReader}
-            onCompose={config ? () => handleComposeForAddress() : undefined}
+            onCompose={config ? handleComposeDefault : undefined}
           />
         ) : (
           <DetailPane
             onBack={closeReader}
             onReply={config ? handleReply : undefined}
-            onCompose={config ? () => handleComposeForAddress() : undefined}
+            onCompose={config ? handleComposeDefault : undefined}
           />
         )}
       </div>

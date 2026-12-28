@@ -1,6 +1,6 @@
-import { useRef, useState, type FormEvent } from "react";
+import { memo, useMemo, useRef, useState, type FormEvent } from "react";
 import { sendMail } from "../api";
-import { useAppContext } from "../context";
+import { useAuth, useMailboxes } from "../context";
 import { useI18n } from "../i18n";
 import { reserveSubmission } from "../submissionKeys";
 import type { Email, MailConfig, OutgoingMessage } from "../types";
@@ -8,7 +8,7 @@ import { senderAddress, senderMatchesConfig, senderName } from "../utils";
 import Icon from "./Icon";
 import "./ComposePane.css";
 
-export default function ComposePane({
+const ComposePane = memo(function ComposePane({
   config,
   reply,
   defaultFrom,
@@ -21,7 +21,8 @@ export default function ComposePane({
   onClose: () => void;
   onAccepted: () => void;
 }) {
-  const { apiBaseUrl, apiSecret, emails, savedMailboxes } = useAppContext();
+  const { apiBaseUrl, apiSecret } = useAuth();
+  const { savedMailboxes, discoveredAddresses } = useMailboxes();
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -29,19 +30,26 @@ export default function ComposePane({
   const pendingKeys = useRef(new Map<string, string>());
 
   const { senders, separateSecret } = config;
-  const fixed = senders.filter((value) => !value.startsWith("*@"));
-  const domains = senders.filter((value) => value.startsWith("*@"));
+  const fixed = useMemo(
+    () => senders.filter((value) => !value.startsWith("*@")),
+    [senders],
+  );
+  const domains = useMemo(
+    () => senders.filter((value) => value.startsWith("*@")),
+    [senders],
+  );
   const allowed = (from: string) => senderMatchesConfig(senders, from);
 
-  const choices = [
-    ...new Set([
-      ...fixed,
-      ...savedMailboxes.map((mb) => mb.address).filter(allowed),
-      ...emails
-        .flatMap((email) => [senderAddress(email.toAddress), email.address])
-        .filter((addr) => addr && allowed(addr)),
-    ]),
-  ];
+  const choices = useMemo(() => {
+    const isAllowed = (from: string) => senderMatchesConfig(senders, from);
+    return [
+      ...new Set([
+        ...fixed,
+        ...savedMailboxes.map((mb) => mb.address).filter(isAllowed),
+        ...discoveredAddresses.filter((addr) => addr && isAllowed(addr)),
+      ]),
+    ];
+  }, [senders, fixed, savedMailboxes, discoveredAddresses]);
 
   const replyToAddress = reply ? senderAddress(reply.toAddress) : "";
   const initialFrom = reply
@@ -303,4 +311,6 @@ export default function ComposePane({
       </form>
     </section>
   );
-}
+});
+
+export default ComposePane;

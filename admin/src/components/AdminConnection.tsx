@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useAppContext } from "../context";
+import { useAppActions, useAuth, useMailboxes } from "../context";
 import { useI18n } from "../i18n";
 import { useTheme } from "../theme";
 import type { MailConfig } from "../types";
@@ -18,7 +18,9 @@ export default function AdminConnection({
   configLoaded: boolean;
   onOpenOutbound: () => void;
 }) {
-  const { apiBaseUrl, autoRefresh, setAutoRefresh, logout } = useAppContext();
+  const { apiBaseUrl } = useAuth();
+  const { autoRefresh } = useMailboxes();
+  const { setAutoRefresh, logout } = useAppActions();
   const { theme, setTheme } = useTheme();
   const { locale, setLocale, t } = useI18n();
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);

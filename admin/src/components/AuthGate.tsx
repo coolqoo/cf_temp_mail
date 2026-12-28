@@ -1,13 +1,14 @@
 import { useState, type FormEvent } from "react";
 import { fetchEmails } from "../api";
-import { useAppContext } from "../context";
+import { useAppActions, useEmailList } from "../context";
 import { useI18n } from "../i18n";
 import CornerControls from "./CornerControls";
 import Icon, { Brand } from "./Icon";
 import "./AuthGate.css";
 
 export default function AuthGate() {
-  const { login, error, clearError } = useAppContext();
+  const { error } = useEmailList();
+  const { login, clearError } = useAppActions();
   const { t } = useI18n();
   const [url, setUrl] = useState("");
   const [secret, setSecret] = useState("");

@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { useAppContext } from "../context";
+import { memo, useMemo, useState, type FormEvent } from "react";
+import { useAppActions, useEmailList, useMailboxes } from "../context";
 import { useI18n } from "../i18n";
 import type { AdminTab, MailScope } from "../types";
 import {
@@ -12,7 +12,7 @@ import CopyButton from "./CopyButton";
 import Icon from "./Icon";
 import "./MailboxRail.css";
 
-export default function MailboxRail({
+const MailboxRail = memo(function MailboxRail({
   scope,
   drawerOpen,
   inferredDomain,
@@ -27,26 +27,21 @@ export default function MailboxRail({
   onCloseDrawer: () => void;
   onOpenAdmin: (tab: AdminTab) => void;
 }) {
-  const {
-    savedMailboxes,
-    discoveredAddresses,
-    addMailbox,
-    removeMailbox,
-    autoRefresh,
-    setAutoRefresh,
-    lastUpdated,
-  } = useAppContext();
-  const { locale, t } = useI18n();
+  const { savedMailboxes, discoveredAddresses, autoRefresh } = useMailboxes();
+  const { addMailbox, removeMailbox, setAutoRefresh } = useAppActions();
+  const { t } = useI18n();
 
   const [adding, setAdding] = useState(false);
   const [input, setInput] = useState("");
   const [label, setLabel] = useState("");
   const [formError, setFormError] = useState("");
 
-  const savedSet = new Set(savedMailboxes.map((item) => item.address));
-  const suggestions = discoveredAddresses
-    .filter((addr) => !savedSet.has(addr))
-    .slice(0, 3);
+  const suggestions = useMemo(() => {
+    const savedSet = new Set(savedMailboxes.map((item) => item.address));
+    return discoveredAddresses
+      .filter((addr) => !savedSet.has(addr))
+      .slice(0, 3);
+  }, [savedMailboxes, discoveredAddresses]);
 
   const resetForm = () => {
     setInput("");
@@ -111,8 +106,6 @@ export default function MailboxRail({
     input.trim() && !input.includes("@") && inferredDomain
       ? `${input.trim().toLowerCase()}@${inferredDomain}`
       : "";
-
-  const timeTag = locale === "zh" ? "zh-CN" : "en-US";
 
   return (
     <aside
@@ -357,16 +350,7 @@ export default function MailboxRail({
           <span>{t.rail.autoRefresh}</span>
         </button>
         <div className="rail-meta-row">
-          <span className="tabular">
-            {lastUpdated
-              ? t.rail.updatedAt(
-                  lastUpdated.toLocaleTimeString(timeTag, {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  }),
-                )
-              : t.rail.connecting}
-          </span>
+          <LastUpdatedText />
           <button
             type="button"
             className="rail-manage-link"
@@ -380,5 +364,26 @@ export default function MailboxRail({
         </div>
       </div>
     </aside>
+  );
+});
+
+export default MailboxRail;
+
+function LastUpdatedText() {
+  const { lastUpdated } = useEmailList();
+  const { locale, t } = useI18n();
+  const timeTag = locale === "zh" ? "zh-CN" : "en-US";
+
+  return (
+    <span className="tabular">
+      {lastUpdated
+        ? t.rail.updatedAt(
+            lastUpdated.toLocaleTimeString(timeTag, {
+              hour: "2-digit",
+              minute: "2-digit",
+            }),
+          )
+        : t.rail.connecting}
+    </span>
   );
 }

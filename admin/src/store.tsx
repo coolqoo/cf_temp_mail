@@ -1,7 +1,9 @@
 import {
   useState,
   useEffect,
+  useLayoutEffect,
   useCallback,
+  useMemo,
   useRef,
   type ReactNode,
 } from "react";
@@ -12,10 +14,19 @@ import {
   getEmailDetail,
 } from "./api";
 import {
-  AppContext,
+  AppActionsContext,
+  AuthContext,
+  EmailDetailContext,
+  EmailListContext,
+  MailboxesContext,
   type AddMailboxResult,
+  type AppActionsContextType,
   type AppState,
+  type AuthContextType,
+  type EmailDetailContextType,
   type EmailFilters,
+  type EmailListContextType,
+  type MailboxesContextType,
   type UpdateMailboxResult,
 } from "./context";
 import { getMessages } from "./i18n";
@@ -91,6 +102,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const [listVersion, setListVersion] = useState(0);
   const [detailVersion, setDetailVersion] = useState(0);
+  const stateRef = useRef(state);
+  useLayoutEffect(() => {
+    stateRef.current = state;
+  }, [state]);
   const session = useRef(0);
   const openedEmail = useRef<string | null>(null);
   const readLocks = useRef(new Set<string>());
@@ -111,12 +126,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     isAuthenticated,
     currentPage,
     pageSize,
-    hasMore,
     filterAddress,
     filterToAddress,
     filterUnreadOnly,
     selectedEmailId,
-    isLoadingList,
   } = state;
 
   const update = useCallback(
@@ -280,7 +293,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
             lastUpdated: new Date(),
             discoveredAddresses,
             selectedEmailDetail:
-              current && prev.selectedEmailDetail
+              current &&
+              prev.selectedEmailDetail &&
+              current.isRead !== prev.selectedEmailDetail.isRead
                 ? { ...prev.selectedEmailDetail, isRead: current.isRead }
                 : prev.selectedEmailDetail,
           };
@@ -360,17 +375,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const refreshList = useCallback(() => {
-    needTotalRef.current = currentPage === 1;
+    needTotalRef.current = stateRef.current.currentPage === 1;
     update({ isLoadingList: true, error: null });
     setListVersion((version) => version + 1);
-  }, [currentPage, update]);
+  }, [update]);
 
   const pollNewEmails = useCallback(() => {
-    if (!isAuthenticated || isLoadingList || currentPage !== 1) return;
+    const current = stateRef.current;
+    if (
+      !current.isAuthenticated ||
+      current.isLoadingList ||
+      current.currentPage !== 1
+    )
+      return;
     needTotalRef.current = false;
     update({ isLoadingList: true });
     setListVersion((version) => version + 1);
-  }, [isAuthenticated, isLoadingList, currentPage, update]);
+  }, [update]);
 
   const refreshDetail = useCallback(() => {
     update({ isLoadingDetail: true, detailError: null });
@@ -378,11 +399,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [update]);
 
   const nextPage = useCallback(() => {
-    if (!hasMore || isLoadingList) return;
+    const current = stateRef.current;
+    if (!current.hasMore || current.isLoadingList) return;
     needTotalRef.current = false;
     openedEmail.current = null;
     pageCursorsRef.current = [
-      ...pageCursorsRef.current.slice(0, currentPage),
+      ...pageCursorsRef.current.slice(0, current.currentPage),
       nextCursorRef.current,
     ];
     setState((prev) => ({
@@ -392,10 +414,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       selectedEmailId: null,
       selectedEmailDetail: null,
     }));
-  }, [hasMore, isLoadingList, currentPage]);
+  }, []);
 
   const prevPage = useCallback(() => {
-    if (currentPage <= 1 || isLoadingList) return;
+    const current = stateRef.current;
+    if (current.currentPage <= 1 || current.isLoadingList) return;
     needTotalRef.current = false;
     openedEmail.current = null;
     setState((prev) => ({
@@ -405,47 +428,47 @@ export function AppProvider({ children }: { children: ReactNode }) {
       selectedEmailId: null,
       selectedEmailDetail: null,
     }));
-  }, [currentPage, isLoadingList]);
+  }, []);
 
-  const setFilters = useCallback(
-    (next: EmailFilters) => {
-      const address = (next.address ?? filterAddress).trim().toLowerCase();
-      const toAddress = (next.toAddress ?? filterToAddress).trim();
-      const unreadOnly = next.unreadOnly ?? filterUnreadOnly;
+  const setFilters = useCallback((next: EmailFilters) => {
+    const current = stateRef.current;
+    const address = (next.address ?? current.filterAddress)
+      .trim()
+      .toLowerCase();
+    const toAddress = (next.toAddress ?? current.filterToAddress).trim();
+    const unreadOnly = next.unreadOnly ?? current.filterUnreadOnly;
+    if (
+      address === current.filterAddress &&
+      toAddress === current.filterToAddress &&
+      unreadOnly === current.filterUnreadOnly
+    ) {
+      return;
+    }
+    needTotalRef.current = true;
+    pageCursorsRef.current = [null];
+    nextCursorRef.current = null;
+    openedEmail.current = null;
+    setState((prev) => {
       if (
-        address === filterAddress &&
-        toAddress === filterToAddress &&
-        unreadOnly === filterUnreadOnly
+        address === prev.filterAddress &&
+        toAddress === prev.filterToAddress &&
+        unreadOnly === prev.filterUnreadOnly
       ) {
-        return;
+        return prev;
       }
-      needTotalRef.current = true;
-      pageCursorsRef.current = [null];
-      nextCursorRef.current = null;
-      openedEmail.current = null;
-      setState((prev) => {
-        if (
-          address === prev.filterAddress &&
-          toAddress === prev.filterToAddress &&
-          unreadOnly === prev.filterUnreadOnly
-        ) {
-          return prev;
-        }
-        return {
-          ...prev,
-          filterAddress: address,
-          filterToAddress: toAddress,
-          filterUnreadOnly: unreadOnly,
-          currentPage: 1,
-          hasMore: false,
-          selectedEmailId: null,
-          selectedEmailDetail: null,
-          isLoadingList: true,
-        };
-      });
-    },
-    [filterAddress, filterToAddress, filterUnreadOnly],
-  );
+      return {
+        ...prev,
+        filterAddress: address,
+        filterToAddress: toAddress,
+        filterUnreadOnly: unreadOnly,
+        currentPage: 1,
+        hasMore: false,
+        selectedEmailId: null,
+        selectedEmailDetail: null,
+        isLoadingList: true,
+      };
+    });
+  }, []);
 
   const markAsRead = useCallback(
     async (id: string, isRead: boolean): Promise<boolean> => {
@@ -453,12 +476,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const lockKey = `${activeSession}:${id}`;
       if (readLocks.current.has(lockKey)) return false;
       readLocks.current.add(lockKey);
+      const { apiBaseUrl: baseUrl, apiSecret: secret } = stateRef.current;
       setState((prev) => ({
         ...prev,
         updatingReadIds: [...prev.updatingReadIds, id],
       }));
       try {
-        await updateEmailStatus(apiBaseUrl, apiSecret, id, isRead);
+        await updateEmailStatus(baseUrl, secret, id, isRead);
         if (session.current !== activeSession) return false;
         changedStatuses.current.set(id, {
           revision: ++statusRevision.current,
@@ -492,7 +516,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
             emails: nextEmails,
             totalEmails: Math.max(0, prev.totalEmails + delta),
             selectedEmailDetail:
-              prev.selectedEmailDetail?.id === id
+              prev.selectedEmailDetail?.id === id &&
+              prev.selectedEmailDetail.isRead !== isRead
                 ? { ...prev.selectedEmailDetail, isRead }
                 : prev.selectedEmailDetail,
           };
@@ -516,7 +541,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }));
       }
     },
-    [apiBaseUrl, apiSecret, handleFailure],
+    [handleFailure],
   );
 
   const markOpenedEmailRead = useCallback(
@@ -537,9 +562,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return false;
       deleteLock.current = true;
       const activeSession = session.current;
+      const { apiBaseUrl: baseUrl, apiSecret: secret } = stateRef.current;
       update({ isMutating: true, error: null });
       try {
-        await deleteEmail(apiBaseUrl, apiSecret, id);
+        await deleteEmail(baseUrl, secret, id);
         if (session.current !== activeSession) return false;
         needTotalRef.current = false;
         setState((prev) => ({
@@ -565,7 +591,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (session.current === activeSession) update({ isMutating: false });
       }
     },
-    [apiBaseUrl, apiSecret, update, handleFailure],
+    [update, handleFailure],
   );
 
   const setAutoRefresh = useCallback((enabled: boolean) => {
@@ -573,14 +599,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setState((prev) => ({ ...prev, autoRefresh: enabled }));
   }, []);
 
-  const setDefaultDomain = useCallback(
-    (domain: string) => {
-      const normalized = normalizeDomain(domain);
-      saveDefaultDomain(apiBaseUrl, normalized);
-      setState((prev) => ({ ...prev, defaultDomain: normalized }));
-    },
-    [apiBaseUrl],
-  );
+  const setDefaultDomain = useCallback((domain: string) => {
+    const normalized = normalizeDomain(domain);
+    saveDefaultDomain(stateRef.current.apiBaseUrl, normalized);
+    setState((prev) => ({ ...prev, defaultDomain: normalized }));
+  }, []);
 
   const addMailbox = useCallback(
     (rawAddress: string, label?: string): AddMailboxResult => {
@@ -591,7 +614,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           error: getMessages().errors.invalidMailboxEmail,
         };
       }
-      const existing = state.savedMailboxes.find(
+      const current = stateRef.current;
+      const existing = current.savedMailboxes.find(
         (item) => item.address === address,
       );
       if (existing) {
@@ -604,14 +628,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
         label: cleanLabel,
         createdAt: new Date().toISOString(),
       };
-      const next = [...state.savedMailboxes, mailbox];
-      saveMailboxes(apiBaseUrl, next);
+      const next = [...current.savedMailboxes, mailbox];
+      saveMailboxes(current.apiBaseUrl, next);
       const { domain } = splitEmail(address);
       const nextDomain =
-        state.defaultDomain || (domain ? normalizeDomain(domain) : "");
-      if (!state.defaultDomain && nextDomain) {
-        saveDefaultDomain(apiBaseUrl, nextDomain);
+        current.defaultDomain || (domain ? normalizeDomain(domain) : "");
+      if (!current.defaultDomain && nextDomain) {
+        saveDefaultDomain(current.apiBaseUrl, nextDomain);
       }
+      stateRef.current = {
+        ...current,
+        savedMailboxes: next,
+        defaultDomain: current.defaultDomain || nextDomain,
+      };
       setState((prev) => ({
         ...prev,
         savedMailboxes: next,
@@ -619,7 +648,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }));
       return { ok: true, mailbox, existed: false };
     },
-    [apiBaseUrl, state.savedMailboxes, state.defaultDomain],
+    [],
   );
 
   const updateMailbox = useCallback(
@@ -627,7 +656,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       id: string,
       patch: { label?: string; address?: string },
     ): UpdateMailboxResult => {
-      const target = state.savedMailboxes.find((item) => item.id === id);
+      const current = stateRef.current;
+      const target = current.savedMailboxes.find((item) => item.id === id);
       if (!target)
         return { ok: false, error: getMessages().errors.mailboxNotFound };
       const nextAddress =
@@ -638,7 +668,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: getMessages().rail.invalidEmailError };
       }
       if (
-        state.savedMailboxes.some(
+        current.savedMailboxes.some(
           (item) => item.id !== id && item.address === nextAddress,
         )
       ) {
@@ -648,54 +678,155 @@ export function AppProvider({ children }: { children: ReactNode }) {
         patch.label !== undefined
           ? patch.label.trim().slice(0, 64) || undefined
           : target.label;
-      const next = state.savedMailboxes.map((item) =>
+      const next = current.savedMailboxes.map((item) =>
         item.id === id
           ? { ...item, address: nextAddress, label: nextLabel }
           : item,
       );
-      saveMailboxes(apiBaseUrl, next);
+      saveMailboxes(current.apiBaseUrl, next);
+      stateRef.current = { ...current, savedMailboxes: next };
       setState((prev) => ({ ...prev, savedMailboxes: next }));
       return { ok: true };
-    },
-    [apiBaseUrl, state.savedMailboxes],
-  );
-
-  const removeMailbox = useCallback(
-    (id: string) => {
-      setState((prev) => {
-        const next = prev.savedMailboxes.filter((item) => item.id !== id);
-        saveMailboxes(prev.apiBaseUrl, next);
-        return { ...prev, savedMailboxes: next };
-      });
     },
     [],
   );
 
+  const removeMailbox = useCallback((id: string) => {
+    setState((prev) => {
+      const next = prev.savedMailboxes.filter((item) => item.id !== id);
+      saveMailboxes(prev.apiBaseUrl, next);
+      return { ...prev, savedMailboxes: next };
+    });
+  }, []);
+
+  const authValue = useMemo<AuthContextType>(
+    () => ({
+      apiBaseUrl: state.apiBaseUrl,
+      apiSecret: state.apiSecret,
+      isAuthenticated: state.isAuthenticated,
+    }),
+    [state.apiBaseUrl, state.apiSecret, state.isAuthenticated],
+  );
+
+  const mailboxesValue = useMemo<MailboxesContextType>(
+    () => ({
+      autoRefresh: state.autoRefresh,
+      savedMailboxes: state.savedMailboxes,
+      defaultDomain: state.defaultDomain,
+      discoveredAddresses: state.discoveredAddresses,
+    }),
+    [
+      state.autoRefresh,
+      state.savedMailboxes,
+      state.defaultDomain,
+      state.discoveredAddresses,
+    ],
+  );
+
+  const emailListValue = useMemo<EmailListContextType>(
+    () => ({
+      emails: state.emails,
+      totalEmails: state.totalEmails,
+      totalEmailsEstimated: state.totalEmailsEstimated,
+      currentPage: state.currentPage,
+      pageSize: state.pageSize,
+      hasMore: state.hasMore,
+      filterAddress: state.filterAddress,
+      filterToAddress: state.filterToAddress,
+      filterUnreadOnly: state.filterUnreadOnly,
+      isLoadingList: state.isLoadingList,
+      error: state.error,
+      lastUpdated: state.lastUpdated,
+    }),
+    [
+      state.emails,
+      state.totalEmails,
+      state.totalEmailsEstimated,
+      state.currentPage,
+      state.pageSize,
+      state.hasMore,
+      state.filterAddress,
+      state.filterToAddress,
+      state.filterUnreadOnly,
+      state.isLoadingList,
+      state.error,
+      state.lastUpdated,
+    ],
+  );
+
+  const emailDetailValue = useMemo<EmailDetailContextType>(
+    () => ({
+      selectedEmailId: state.selectedEmailId,
+      selectedEmailDetail: state.selectedEmailDetail,
+      isLoadingDetail: state.isLoadingDetail,
+      detailError: state.detailError,
+      isMutating: state.isMutating,
+      updatingReadIds: state.updatingReadIds,
+    }),
+    [
+      state.selectedEmailId,
+      state.selectedEmailDetail,
+      state.isLoadingDetail,
+      state.detailError,
+      state.isMutating,
+      state.updatingReadIds,
+    ],
+  );
+
+  const actionsValue = useMemo<AppActionsContextType>(
+    () => ({
+      login,
+      logout,
+      nextPage,
+      prevPage,
+      setFilters,
+      selectEmail,
+      refreshList,
+      pollNewEmails,
+      refreshDetail,
+      markAsRead,
+      markOpenedEmailRead,
+      removeEmail,
+      clearError,
+      setAutoRefresh,
+      addMailbox,
+      updateMailbox,
+      removeMailbox,
+      setDefaultDomain,
+    }),
+    [
+      login,
+      logout,
+      nextPage,
+      prevPage,
+      setFilters,
+      selectEmail,
+      refreshList,
+      pollNewEmails,
+      refreshDetail,
+      markAsRead,
+      markOpenedEmailRead,
+      removeEmail,
+      clearError,
+      setAutoRefresh,
+      addMailbox,
+      updateMailbox,
+      removeMailbox,
+      setDefaultDomain,
+    ],
+  );
+
   return (
-    <AppContext.Provider
-      value={{
-        ...state,
-        login,
-        logout,
-        nextPage,
-        prevPage,
-        setFilters,
-        selectEmail,
-        refreshList,
-        pollNewEmails,
-        refreshDetail,
-        markAsRead,
-        markOpenedEmailRead,
-        removeEmail,
-        clearError,
-        setAutoRefresh,
-        addMailbox,
-        updateMailbox,
-        removeMailbox,
-        setDefaultDomain,
-      }}
-    >
-      {children}
-    </AppContext.Provider>
+    <AppActionsContext.Provider value={actionsValue}>
+      <AuthContext.Provider value={authValue}>
+        <MailboxesContext.Provider value={mailboxesValue}>
+          <EmailListContext.Provider value={emailListValue}>
+            <EmailDetailContext.Provider value={emailDetailValue}>
+              {children}
+            </EmailDetailContext.Provider>
+          </EmailListContext.Provider>
+        </MailboxesContext.Provider>
+      </AuthContext.Provider>
+    </AppActionsContext.Provider>
   );
 }

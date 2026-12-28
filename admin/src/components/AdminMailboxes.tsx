@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { useAppContext } from "../context";
+import { useMemo, useState, type FormEvent } from "react";
+import { useAppActions, useMailboxes } from "../context";
 import { useI18n } from "../i18n";
 import {
   generateRandomLocalPart,
@@ -20,15 +20,9 @@ export default function AdminMailboxes({
   inferredDomain: string;
   onOpenMailbox: (address: string) => void;
 }) {
-  const {
-    savedMailboxes,
-    defaultDomain,
-    discoveredAddresses,
-    addMailbox,
-    updateMailbox,
-    removeMailbox,
-    setDefaultDomain,
-  } = useAppContext();
+  const { savedMailboxes, defaultDomain, discoveredAddresses } = useMailboxes();
+  const { addMailbox, updateMailbox, removeMailbox, setDefaultDomain } =
+    useAppActions();
   const { t } = useI18n();
 
   const [domainInput, setDomainInput] = useState(defaultDomain);
@@ -43,10 +37,10 @@ export default function AdminMailboxes({
   const [editLabel, setEditLabel] = useState("");
   const [editError, setEditError] = useState("");
 
-  const savedSet = new Set(savedMailboxes.map((mb) => mb.address));
-  const unpinnedDiscovered = discoveredAddresses.filter(
-    (addr) => !savedSet.has(addr),
-  );
+  const unpinnedDiscovered = useMemo(() => {
+    const savedSet = new Set(savedMailboxes.map((mb) => mb.address));
+    return discoveredAddresses.filter((addr) => !savedSet.has(addr));
+  }, [savedMailboxes, discoveredAddresses]);
 
   const handleDomainSubmit = (event: FormEvent) => {
     event.preventDefault();
