@@ -1,16 +1,14 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useMemo, useState, type RefObject } from "react";
 import { sentPage } from "../api";
 import { useAppContext } from "../context";
 import { useI18n } from "../i18n";
 import type { MailConfig, MailScope, SentItem, SentPage } from "../types";
 import {
-  dateGroupLabel,
-  fullDate,
+  formatParsedDate,
   isValidBareEmail,
   senderColor,
   senderMatchesConfig,
   senderName,
-  shortDate,
   splitEmail,
 } from "../utils";
 import CopyButton from "./CopyButton";
@@ -66,7 +64,7 @@ export default function MessageListPane({
   } = useAppContext();
   const { locale, t } = useI18n();
 
-  const [quickInput, setQuickInput] = useState("");
+  const [quickFilterResetKey, setQuickFilterResetKey] = useState(0);
   const [sentFromFilter, setSentFromFilter] = useState("");
   const [localSentRefresh, setLocalSentRefresh] = useState(0);
 
@@ -168,9 +166,7 @@ export default function MessageListPane({
       (item) => item.address === activeQuickFilter.toLowerCase(),
     );
 
-  const handleQuickFilterSubmit = (event: React.FormEvent) => {
-    event.preventDefault();
-    const trimmed = quickInput.trim();
+  const handleQuickFilterSubmit = (trimmed: string) => {
     if (!trimmed) {
       setFilters({ address: "", toAddress: "" });
       return;
@@ -179,9 +175,69 @@ export default function MessageListPane({
   };
 
   const clearQuickFilter = () => {
-    setQuickInput("");
     setFilters({ address: "", toAddress: "" });
   };
+
+  const resetQuickFilter = () => {
+    setQuickFilterResetKey((k) => k + 1);
+    setFilters({ address: "", toAddress: "" });
+  };
+
+  const formattedSentItems = useMemo(() => {
+    const items = sentResult?.items;
+    if (!items || items.length === 0) return [];
+    const todayKey = new Date().toDateString();
+    return items.map((item) => {
+      const date = new Date(item.createdAt);
+      const formatted = formatParsedDate(
+        date,
+        locale,
+        todayKey,
+        t.common.unknownDate,
+      );
+      return {
+        item,
+        fullDate: formatted.full,
+        shortDate: formatted.short,
+      };
+    });
+  }, [sentResult?.items, locale, t.common.unknownDate]);
+
+  const formattedEmails = useMemo(() => {
+    if (emails.length === 0) return [];
+    const todayKey = new Date().toDateString();
+    let prevDateKey: string | null = null;
+    return emails.map((email) => {
+      const date = new Date(email.receivedAt);
+      const dateKey = date.toDateString();
+      const showDivider = prevDateKey === null || prevDateKey !== dateKey;
+      prevDateKey = dateKey;
+      const formatted = formatParsedDate(
+        date,
+        locale,
+        todayKey,
+        t.common.unknownDate,
+        showDivider ? t.common.today : undefined,
+      );
+      const name = senderName(email.sender, t.common.unknownSender);
+      return {
+        email,
+        name,
+        avatarInitial: name.slice(0, 1).toUpperCase(),
+        avatarColor: senderColor(email.sender),
+        showDivider,
+        groupLabel: formatted.groupLabel,
+        fullDate: formatted.full,
+        shortDate: formatted.short,
+      };
+    });
+  }, [
+    emails,
+    locale,
+    t.common.today,
+    t.common.unknownDate,
+    t.common.unknownSender,
+  ]);
 
   return (
     <section className="message-list-pane" aria-label={t.list.regionLabel}>
@@ -335,38 +391,16 @@ export default function MessageListPane({
                   {t.list.unreadTab}
                 </button>
               </div>
-              <form
-                className="quick-filter-form"
+              <QuickFilterForm
+                key={quickFilterResetKey}
+                activeQuickFilter={activeQuickFilter}
+                filterAria={t.list.filterAria}
+                filterPlaceholder={t.list.filterPlaceholder}
+                clearFilterAria={t.list.clearFilter}
+                filterButtonLabel={t.list.filterButton}
                 onSubmit={handleQuickFilterSubmit}
-              >
-                <div className="quick-filter-input">
-                  <Icon name="filter" size={14} />
-                  <input
-                    type="text"
-                    inputMode="email"
-                    autoCapitalize="none"
-                    autoComplete="off"
-                    spellCheck={false}
-                    aria-label={t.list.filterAria}
-                    placeholder={t.list.filterPlaceholder}
-                    value={quickInput}
-                    onChange={(e) => setQuickInput(e.target.value)}
-                  />
-                  {(quickInput || activeQuickFilter) && (
-                    <button
-                      type="button"
-                      className="icon-button"
-                      aria-label={t.list.clearFilter}
-                      onClick={clearQuickFilter}
-                    >
-                      <Icon name="close" size={13} />
-                    </button>
-                  )}
-                </div>
-                <button type="submit" className="button compact">
-                  {t.list.filterButton}
-                </button>
-              </form>
+                onClear={clearQuickFilter}
+              />
               {activeQuickFilter && (
                 <div className="active-filter-row">
                   <span className="truncate" title={activeQuickFilter}>
@@ -380,7 +414,7 @@ export default function MessageListPane({
                         onClick={() => {
                           const res = addMailbox(activeQuickFilter);
                           if (res.ok) {
-                            setQuickInput("");
+                            setQuickFilterResetKey((k) => k + 1);
                             onScopeChange({
                               kind: "mailbox",
                               address: res.mailbox.address,
@@ -397,7 +431,7 @@ export default function MessageListPane({
                       type="button"
                       className="icon-button"
                       aria-label={t.list.removeFilter}
-                      onClick={clearQuickFilter}
+                      onClick={resetQuickFilter}
                     >
                       <Icon name="close" size={13} />
                     </button>
@@ -449,7 +483,7 @@ export default function MessageListPane({
             </div>
           ) : (
             <ul>
-              {sentResult.items.map((item) => (
+              {formattedSentItems.map(({ item, fullDate, shortDate }) => (
                 <li key={item.id}>
                   <button
                     type="button"
@@ -464,17 +498,9 @@ export default function MessageListPane({
                       <time
                         className="email-time tabular"
                         dateTime={item.createdAt}
-                        title={fullDate(
-                          item.createdAt,
-                          locale,
-                          t.common.unknownDate,
-                        )}
+                        title={fullDate}
                       >
-                        {shortDate(
-                          item.createdAt,
-                          locale,
-                          t.common.unknownDate,
-                        )}
+                        {shortDate}
                       </time>
                     </span>
                     <span className="sent-subject truncate">
@@ -532,7 +558,7 @@ export default function MessageListPane({
                   type="button"
                   className="button"
                   onClick={() => {
-                    setQuickInput("");
+                    setQuickFilterResetKey((k) => k + 1);
                     onScopeChange({ kind: "all" });
                   }}
                 >
@@ -543,19 +569,20 @@ export default function MessageListPane({
           </div>
         ) : (
           <ul>
-            {emails.map((email, index) => {
-              const name = senderName(email.sender, t.common.unknownSender);
-              const previous = emails[index - 1];
-              const dateKey = new Date(email.receivedAt).toDateString();
-              const showDivider =
-                !previous ||
-                new Date(previous.receivedAt).toDateString() !== dateKey;
-              return (
+            {formattedEmails.map(
+              ({
+                email,
+                name,
+                avatarInitial,
+                avatarColor,
+                showDivider,
+                groupLabel,
+                fullDate,
+                shortDate,
+              }) => (
                 <li key={email.id}>
                   {showDivider && (
-                    <div className="date-group-label">
-                      {dateGroupLabel(email.receivedAt, locale, t.common.today)}
-                    </div>
+                    <div className="date-group-label">{groupLabel}</div>
                   )}
                   <button
                     type="button"
@@ -566,10 +593,10 @@ export default function MessageListPane({
                     onClick={() => onOpenEmail(email.id)}
                   >
                     <span
-                      className={`sender-avatar ${senderColor(email.sender)}`}
+                      className={`sender-avatar ${avatarColor}`}
                       aria-hidden="true"
                     >
-                      {name.slice(0, 1).toUpperCase()}
+                      {avatarInitial}
                     </span>
                     <span className="email-row-body">
                       <span className="email-row-top">
@@ -577,17 +604,9 @@ export default function MessageListPane({
                         <time
                           className="email-time tabular"
                           dateTime={email.receivedAt}
-                          title={fullDate(
-                            email.receivedAt,
-                            locale,
-                            t.common.unknownDate,
-                          )}
+                          title={fullDate}
                         >
-                          {shortDate(
-                            email.receivedAt,
-                            locale,
-                            t.common.unknownDate,
-                          )}
+                          {shortDate}
                         </time>
                       </span>
                       <span className="email-subject truncate">
@@ -610,8 +629,8 @@ export default function MessageListPane({
                     </span>
                   </button>
                 </li>
-              );
-            })}
+              ),
+            )}
           </ul>
         )}
       </div>
@@ -720,6 +739,68 @@ export default function MessageListPane({
         )}
       </div>
     </section>
+  );
+}
+
+function QuickFilterForm({
+  activeQuickFilter,
+  filterAria,
+  filterPlaceholder,
+  clearFilterAria,
+  filterButtonLabel,
+  onSubmit,
+  onClear,
+}: {
+  activeQuickFilter: string;
+  filterAria: string;
+  filterPlaceholder: string;
+  clearFilterAria: string;
+  filterButtonLabel: string;
+  onSubmit: (trimmed: string) => void;
+  onClear: () => void;
+}) {
+  const [quickInput, setQuickInput] = useState("");
+
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    onSubmit(quickInput.trim());
+  };
+
+  const handleClear = () => {
+    setQuickInput("");
+    onClear();
+  };
+
+  return (
+    <form className="quick-filter-form" onSubmit={handleSubmit}>
+      <div className="quick-filter-input">
+        <Icon name="filter" size={14} />
+        <input
+          type="text"
+          inputMode="email"
+          autoCapitalize="none"
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={filterAria}
+          placeholder={filterPlaceholder}
+          value={quickInput}
+          onChange={(e) => setQuickInput(e.target.value)}
+        />
+        {(quickInput || activeQuickFilter) && (
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={clearFilterAria}
+            onClick={handleClear}
+          >
+            <Icon name="close" size={13} />
+          </button>
+        )}
+      </div>
+      <button type="submit" className="button compact">
+        {filterButtonLabel}
+      </button>
+    </form>
   );
 }
 

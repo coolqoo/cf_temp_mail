@@ -22,6 +22,85 @@ function intlLocale(locale: Locale) {
   return locale === "zh" ? "zh-CN" : "en-US";
 }
 
+interface DateFormatters {
+  shortTime: Intl.DateTimeFormat;
+  shortDay: Intl.DateTimeFormat;
+  full: Intl.DateTimeFormat;
+  groupDay: Intl.DateTimeFormat;
+}
+
+const dateFormattersCache: Partial<Record<Locale, DateFormatters>> = {};
+
+function getDateFormatters(locale: Locale): DateFormatters {
+  let formatters = dateFormattersCache[locale];
+  if (!formatters) {
+    const tag = intlLocale(locale);
+    formatters = {
+      shortTime: new Intl.DateTimeFormat(tag, {
+        hour: "numeric",
+        minute: "2-digit",
+      }),
+      shortDay: new Intl.DateTimeFormat(tag, {
+        month: "short",
+        day: "numeric",
+      }),
+      full: new Intl.DateTimeFormat(tag, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      }),
+      groupDay: new Intl.DateTimeFormat(tag, {
+        month: "long",
+        day: "numeric",
+      }),
+    };
+    dateFormattersCache[locale] = formatters;
+  }
+  return formatters;
+}
+
+export interface FormattedRowDate {
+  dateKey: string;
+  short: string;
+  full: string;
+  groupLabel: string;
+}
+
+export function formatParsedDate(
+  date: Date,
+  locale: Locale,
+  todayKey: string,
+  fallback = "Unknown date",
+  todayLabel?: string,
+): FormattedRowDate {
+  const dateKey = date.toDateString();
+  if (Number.isNaN(date.getTime())) {
+    return {
+      dateKey,
+      short: fallback,
+      full: fallback,
+      groupLabel: todayLabel ?? "",
+    };
+  }
+  const formatters = getDateFormatters(locale);
+  const isToday = dateKey === todayKey;
+  return {
+    dateKey,
+    short: isToday
+      ? formatters.shortTime.format(date)
+      : formatters.shortDay.format(date),
+    full: formatters.full.format(date),
+    groupLabel:
+      todayLabel === undefined
+        ? ""
+        : isToday
+          ? todayLabel
+          : formatters.groupDay.format(date),
+  };
+}
+
 export function shortDate(
   value: string,
   locale: Locale = "en",
@@ -29,10 +108,10 @@ export function shortDate(
 ) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return fallback;
-  const tag = intlLocale(locale);
+  const formatters = getDateFormatters(locale);
   return date.toDateString() === new Date().toDateString()
-    ? date.toLocaleTimeString(tag, { hour: "numeric", minute: "2-digit" })
-    : date.toLocaleDateString(tag, { month: "short", day: "numeric" });
+    ? formatters.shortTime.format(date)
+    : formatters.shortDay.format(date);
 }
 
 export function fullDate(
@@ -43,13 +122,7 @@ export function fullDate(
   const date = new Date(value);
   return Number.isNaN(date.getTime())
     ? fallback
-    : date.toLocaleString(intlLocale(locale), {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      });
+    : getDateFormatters(locale).full.format(date);
 }
 
 export function dateGroupLabel(
@@ -60,10 +133,7 @@ export function dateGroupLabel(
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return todayLabel;
   if (date.toDateString() === new Date().toDateString()) return todayLabel;
-  return date.toLocaleDateString(intlLocale(locale), {
-    month: "long",
-    day: "numeric",
-  });
+  return getDateFormatters(locale).groupDay.format(date);
 }
 
 export function endpointHost(value: string) {
