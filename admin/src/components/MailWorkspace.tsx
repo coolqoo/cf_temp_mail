@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, useEffect, useRef, useState } from "react";
 import { useAppContext } from "../context";
 import type { AdminTab, Email, MailConfig, MailScope, SentItem } from "../types";
 import { senderMatchesConfig } from "../utils";
-import ComposePane from "./ComposePane";
 import DetailPane from "./DetailPane";
+import LazyBoundary from "./LazyBoundary";
 import MailboxRail from "./MailboxRail";
 import MessageListPane from "./MessageListPane";
-import SentDetailPane from "./SentDetailPane";
 import "./MailWorkspace.css";
+
+const ComposePane = lazy(() => import("./ComposePane"));
+const SentDetailPane = lazy(() => import("./SentDetailPane"));
 
 type ComposeState =
   | null
@@ -264,26 +266,36 @@ export default function MailWorkspace({
 
       <div className="pane-reader-slot">
         {composeState && config ? (
-          <ComposePane
-            key={
+          <LazyBoundary
+            resetKey={
               composeState.mode === "reply"
                 ? `reply-${composeState.email.id}`
                 : `new-${composeState.defaultFrom ?? "any"}`
             }
-            config={config}
-            reply={composeState.mode === "reply" ? composeState.email : undefined}
-            defaultFrom={
-              composeState.mode === "new" ? composeState.defaultFrom : undefined
-            }
-            onClose={closeReader}
-            onAccepted={handleAccepted}
-          />
+          >
+            <ComposePane
+              key={
+                composeState.mode === "reply"
+                  ? `reply-${composeState.email.id}`
+                  : `new-${composeState.defaultFrom ?? "any"}`
+              }
+              config={config}
+              reply={composeState.mode === "reply" ? composeState.email : undefined}
+              defaultFrom={
+                composeState.mode === "new" ? composeState.defaultFrom : undefined
+              }
+              onClose={closeReader}
+              onAccepted={handleAccepted}
+            />
+          </LazyBoundary>
         ) : isSentMode ? (
-          <SentDetailPane
-            item={selectedSentItem}
-            onBack={closeReader}
-            onCompose={config ? () => handleComposeForAddress() : undefined}
-          />
+          <LazyBoundary resetKey={`sent-${selectedSentItem?.id ?? "empty"}`}>
+            <SentDetailPane
+              item={selectedSentItem}
+              onBack={closeReader}
+              onCompose={config ? () => handleComposeForAddress() : undefined}
+            />
+          </LazyBoundary>
         ) : (
           <DetailPane
             onBack={closeReader}

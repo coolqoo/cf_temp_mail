@@ -1,11 +1,13 @@
-import { useEffect, useRef } from "react";
+import { lazy, useEffect, useRef } from "react";
 import { useI18n } from "../i18n";
 import type { AdminTab, MailConfig } from "../types";
-import AdminConnection from "./AdminConnection";
-import AdminMailboxes from "./AdminMailboxes";
-import AdminOutbound from "./AdminOutbound";
 import Icon from "./Icon";
+import LazyBoundary from "./LazyBoundary";
 import "./AdminWorkspace.css";
+
+const AdminConnection = lazy(() => import("./AdminConnection"));
+const AdminMailboxes = lazy(() => import("./AdminMailboxes"));
+const AdminOutbound = lazy(() => import("./AdminOutbound"));
 
 export default function AdminWorkspace({
   activeTab,
@@ -75,22 +77,24 @@ export default function AdminWorkspace({
       </nav>
 
       <div className="admin-content-scroll" ref={scrollRef}>
-        {activeTab === "outbound" ? (
-          <AdminOutbound onSaved={onOutboundSaved} />
-        ) : activeTab === "mailboxes" ? (
-          <AdminMailboxes
-            availableDomains={availableDomains}
-            inferredDomain={inferredDomain}
-            onOpenMailbox={onOpenMailbox}
-          />
-        ) : (
-          <AdminConnection
-            config={config}
-            configError={configError}
-            configLoaded={configLoaded}
-            onOpenOutbound={() => onTabChange("outbound")}
-          />
-        )}
+        <LazyBoundary resetKey={activeTab}>
+          {activeTab === "outbound" ? (
+            <AdminOutbound onSaved={onOutboundSaved} />
+          ) : activeTab === "mailboxes" ? (
+            <AdminMailboxes
+              availableDomains={availableDomains}
+              inferredDomain={inferredDomain}
+              onOpenMailbox={onOpenMailbox}
+            />
+          ) : (
+            <AdminConnection
+              config={config}
+              configError={configError}
+              configLoaded={configLoaded}
+              onOpenOutbound={() => onTabChange("outbound")}
+            />
+          )}
+        </LazyBoundary>
       </div>
     </div>
   );
