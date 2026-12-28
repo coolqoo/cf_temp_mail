@@ -39,13 +39,16 @@ CREATE TABLE IF NOT EXISTS sent_emails (
   message TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('sending', 'accepted', 'failed', 'unknown')),
   created_at TEXT NOT NULL,
-  message_id TEXT
+  message_id TEXT,
+  sender TEXT,
+  recipients TEXT,
+  subject TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_sent_created_at ON sent_emails(created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_sent_sender_created
-  ON sent_emails(json_extract(message, '$.from') COLLATE NOCASE, created_at DESC);
+  ON sent_emails(sender COLLATE NOCASE, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS mail_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),

@@ -106,12 +106,13 @@ npm run deploy
 
 默认只收信。发信通道、发件路由和限流已改为存放在 D1 中，通过管理后台 **设置 → Outbound mail settings** 可视化配置，不再读取旧的 `MAIL_PROVIDER` / `MAIL_CONFIG` 等环境变量。
 
-新建库用 `init.sql` 即可。从 003 升级须先按顺序各执行一次 004、005、006；跳过已运行过的迁移，不要重复执行 004/005 的 ALTER TABLE；已运行到 005 的库只需补跑 006。旧邮件和已有记录不删除。
+新建库用 `init.sql` 即可。从 003 升级须先按顺序各执行一次 004、005、006、007；跳过已运行过的迁移，不要重复执行 ALTER TABLE；已运行到 006 的库只需补跑 007。旧邮件和已有记录不删除。
 
 ```bash
 npx wrangler d1 execute temp_mail --remote --file=./schema/migration_004_outbound.sql
 npx wrangler d1 execute temp_mail --remote --file=./schema/migration_005_mail_threads.sql
 npx wrangler d1 execute temp_mail --remote --file=./schema/migration_006_mail_settings.sql
+npx wrangler d1 execute temp_mail --remote --file=./schema/migration_007_sent_metadata.sql
 ```
 
 先配置强随机加密主密钥（至少 16 字符，推荐用 `openssl rand -hex 32` 生成），用于将后台填写的 SMTP 密码 / Resend API Key / 自定义网关 Token 以 AES-256-GCM 加密后写入 D1：
