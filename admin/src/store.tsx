@@ -28,7 +28,12 @@ import {
   saveMailboxes,
 } from "./mailboxes";
 import type { SavedMailbox } from "./types";
-import { isValidBareEmail, normalizeDomain, splitEmail } from "./utils";
+import {
+  isValidBareEmail,
+  normalizeDomain,
+  senderAddress,
+  splitEmail,
+} from "./utils";
 
 const baseState: AppState = {
   apiBaseUrl: "",
@@ -248,11 +253,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const current = reconciled.find(
             (email) => email.id === prev.selectedEmailId,
           );
-          // Collect unique bare envelope addresses seen during this session (capped at 50).
+          // Collect unique bare recipient addresses (preferring to_address) seen during this session (capped at 50).
           const seen = new Set(prev.discoveredAddresses);
           for (const email of data.items) {
-            const addr = email.address?.trim().toLowerCase();
-            if (addr && isValidBareEmail(addr) && seen.size < 50) seen.add(addr);
+            const raw = (email.toAddress || email.address)?.trim() ?? "";
+            const candidate = (
+              isValidBareEmail(raw) ? raw : senderAddress(raw)
+            )
+              .trim()
+              .toLowerCase();
+            if (candidate && isValidBareEmail(candidate) && seen.size < 50)
+              seen.add(candidate);
           }
           const discoveredAddresses =
             seen.size === prev.discoveredAddresses.length
