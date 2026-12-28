@@ -225,8 +225,11 @@ Permanently delete a specific email from the database.
 
 ---
 
-**Note on Verification Extraction:**
-The `GET /api/emails` and `GET /api/emails/:id` endpoints automatically extract and include `verificationCode` and `verificationLink` (if found in the email's subject or body) to facilitate automated workflows.
+**Verification codes and links**
+
+The Worker extracts `verificationCode` and `verificationLink` when it receives a message. Both the list and detail endpoints return the stored values. Changes to extraction rules apply to new mail only.
+
+The code extractor compares the subject, plain text and HTML. It preserves case and leading zeros, joins grouped digits, and returns `null` if no candidate has enough context or the best candidates disagree. The result is a string, even for numeric codes.
 
 ## Acknowledgments
 
